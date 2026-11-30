@@ -1,0 +1,809 @@
+/* The operator's side of the terminal: what each command does, the keys, and the power switch.
+   Everything is driven from the keyboard. Nothing here needs a tap except, on some devices,
+   one touch to let the browser play sound. */
+
+import { MASK, BLOCK, SHADE, NOTE, HOLD, norm } from './glyphs.js';
+import { Sound } from './sound.js';
+import { sleep } from './util.js';
+import { T, N, DIM, ALERT, INV, cells, say, addLine, touch, resetBlink, initTube, logLine, isReduced } from './tube.js';
+import { parse, nearest } from './commands.js';
+import { createDemo } from './music-demo.js';
+import { createSpotify, MusicError } from './spotify.js';
+
+const $ = (id) => document.getElementById(id);
+const NAME = 'MU/SIC 6000';
+
+const CFG = Object.assign({
+  clientId: '',            // Spotify Client ID. Empty means demo unit.
+  redirectUri: '',         // Leave empty to use the address the app is opened at.
+  market: '',              // Two-letter country, e.g. 'GB'. Empty uses the account's own.
+  blockExplicit: true,     // Leave out songs Spotify marks as explicit.
+  maxVolume: 9,            // Loudest the VOLUME command will go, 0 to 9.
+  keyClicks: true,         // Key sounds when typing.
+  keepAwake: true,         // Ask the device not to dim while the terminal is awake.
+  sleepAfterMinutes: 15,   // Back to standby after this long with no typing. 0 means never.
+  screenKeys: false,       // Show an on-screen keyboard. Off: a connected keyboard is expected.
+  keysToggle: false,       // Show a KEYS button that turns the on-screen keyboard on and off.
+  authBase: 'https://accounts.spotify.com',
+  apiBase: 'https://api.spotify.com/v1',
+}, window.MUSIC6000 || {});
+
+/* Storage that never throws: private windows and locked-down browsers fall back to memory. */
+function safeStorage() {
+  const mem = new Map();
+  let ls = null;
+  try { ls = window.localStorage; ls.setItem('music6000.probe', '1'); ls.removeItem('music6000.probe'); } catch (e) { ls = null; }
+  return {
+    getItem(k) { try { if (ls) return ls.getItem(k); } catch (e) { /* fall through */ } return mem.has(k) ? mem.get(k) : null; },
+    setItem(k, v) { mem.set(k, v); try { if (ls) ls.setItem(k, v); } catch (e) { /* memory only */ } },
+    removeItem(k) { mem.delete(k); try { if (ls) ls.removeItem(k); } catch (e) { /* memory only */ } },
+  };
+}
+const store = safeStorage();
+
+/* ═════════ Music ═════════ */
+const redirectUri = CFG.redirectUri || (location.origin + location.pathname.replace(/index\.html$/, ''));
+const Music = CFG.clientId
+  ? createSpotify({
+    clientId: CFG.clientId, redirectUri, market: CFG.market, blockExplicit: CFG.blockExplicit,
+    authBase: CFG.authBase, apiBase: CFG.apiBase, storage: store,
+    fetch: (...args) => window.fetch(...args), crypto: window.crypto,
+  })
+  : createDemo();
+
+/* If this page load is Spotify sending the operator back from its login, finish the link. */
+let linkNote = null;
+const arrival = (async () => {
+  if (Music.kind !== 'spotify') return;
+  try {
+    const result = await Music.finishLogin(location.search);
+    if (result.status === 'none') return;
+    linkNote = result;
+    try { history.replaceState(null, '', location.pathname); } catch (e) { /* cosmetic */ }
+  } catch (err) { linkNote = { status: 'failed', detail: String((err && err.message) || err) }; }
+})();
+
+/* The terminal's reading of what is playing. `pos` was true at time `at`. */
+const P = { track: null, playing: false, pos: 0, at: Date.now(), volume: null, device: null };
+const S = {
+  mode: 'standby',         // standby, boot, command, song, pick, confirm
+  busy: false,             // the machine is writing; keys are not taken
+  intent: 'play', pick: null, confirm: null,
+  toldDemo: false, armed: false,
+  epoch: 0,                // bumped by every command that changes playback
+  history: [], hIndex: 0, lastKey: Date.now(), lastPull: 0,
+};
+
+const clock = (s) => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+const wallClock = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+const posNow = () => (P.track ? Math.min(P.track.dur || 0, P.pos + (P.playing ? (Date.now() - P.at) / 1000 : 0)) : 0);
+const idOf = (t) => (t ? t.uri || t.title : '');
+const withTimeout = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new MusicError('OFFLINE')), ms))]);
+function lamp(id, state) { const el = $('lamp-' + id); if (el) el.dataset.state = state; }
+
+function refreshStatus(force) {
+  let left, right, brief, prog = null;
+  if (S.mode === 'standby') { left = NAME; right = brief = 'STANDBY'; }
+  else if (P.track) {
+    const pos = posNow();
+    left = (P.playing ? NOTE : HOLD) + ' ' + norm(P.track.title + (P.track.artist ? ' - ' + P.track.artist : ''));
+    right = P.playing ? clock(pos) + '/' + clock(P.track.dur) : 'ON HOLD ' + clock(pos);
+    brief = P.playing ? clock(pos) : 'ON HOLD';
+    prog = P.track.dur ? Math.min(1, pos / P.track.dur) : null;
+  } else {
+    left = NAME + (Music.linked() ? '  READY' : '  NOT LINKED');
+    brief = P.volume == null ? wallClock() : 'VOL ' + P.volume;
+    right = P.volume == null ? wallClock() : brief + '  ' + wallClock();
+  }
+  const q = prog == null ? -1 : Math.round(prog * T.cols * 6);
+  if (force || left !== T.status.left || right !== T.status.right || q !== T.status.q) {
+    T.status = { left, right, brief, q };
+    touch();
+  }
+}
+
+function sync() {
+  lamp('play', P.playing ? 'go' : 'off');
+  lamp('link', Music.kind === 'spotify' && Music.linked() ? 'go' : 'warn');
+  lamp('snd', Sound.on ? 'go' : 'off');
+  Sound.quiet(P.playing || S.mode === 'standby');
+  refreshStatus();
+}
+
+function applyState(st) {
+  P.track = st.track || null;
+  P.playing = !!st.playing;
+  P.pos = st.pos || 0;
+  P.at = Date.now();
+  P.volume = st.volume == null ? null : st.volume;
+  P.device = st.device || null;
+  sync();
+}
+
+/* The regular look at what is playing. A reading that a command has since overtaken is dropped. */
+async function pull() {
+  if (S.mode === 'standby' || S.mode === 'boot' || document.hidden || !Music.linked()) return;
+  const epoch = S.epoch;
+  S.lastPull = Date.now();
+  try { const st = await Music.state(); if (epoch === S.epoch) applyState(st); }
+  catch (e) { sync(); }
+}
+
+/* Before acting on what is playing, ask, rather than trust a reading that may be seconds old. */
+async function freshen() {
+  if (!Music.linked()) return;
+  const epoch = S.epoch;
+  try { const st = await withTimeout(Music.state(), 4000); if (epoch === S.epoch) applyState(st); }
+  catch (e) { /* act on the last reading */ }
+}
+
+/* A command changed playback: ignore readings already in flight, and look again shortly. */
+function changed() { S.epoch++; setTimeout(pull, 900); setTimeout(pull, 2600); }
+
+/* ═════════ Faults, in the machine's own words ═════════ */
+const FAULTS = {
+  NOT_LINKED: ['ARCHIVE NOT LINKED.', 'TYPE LINK TO CONNECT SPOTIFY.'],
+  NO_SPEAKER: ['NO SPEAKER FOUND.', 'OPEN SPOTIFY ON A SPEAKER, THEN TRY AGAIN.'],
+  CHOOSE_SPEAKER: ['MORE THAN ONE SPEAKER FOUND.', 'TYPE SPEAKER TO CHOOSE ONE.'],
+  PREMIUM: ['SPOTIFY PREMIUM IS NEEDED FOR THIS.', null],
+  NOT_ALLOWED: ['THIS ACCOUNT IS NOT ON THE CREW LIST.', 'ADD IT IN THE SPOTIFY DASHBOARD.'],
+  BUSY: ['THE ARCHIVE IS BUSY.', 'WAIT A MOMENT AND TRY AGAIN.'],
+  OFFLINE: ['NO SIGNAL TO THE ARCHIVE.', 'CHECK THE WI-FI.'],
+  VOLUME_FIXED: ['THIS SPEAKER SETS ITS OWN VOLUME.', 'USE ITS BUTTONS.'],
+  RESTRICTED: ['THE SPEAKER REFUSED THAT.', null],
+  FAULT: ['ARCHIVE FAULT.', 'TRY AGAIN.'],
+};
+
+async function fault(err) {
+  const code = err instanceof MusicError && FAULTS[err.code] ? err.code : 'FAULT';
+  if (code === 'FAULT') console.error(err);
+  Sound.error();
+  await say(FAULTS[code][0], { a: ALERT });
+  if (FAULTS[code][1]) await say(FAULTS[code][1]);
+  sync();
+}
+async function attempt(fn) {
+  try { return { ok: true, value: await fn() }; }
+  catch (err) { await fault(err); return { ok: false }; }
+}
+const unlinked = () => fault(new MusicError('NOT_LINKED'));
+
+/* ═════════ Power ═════════ */
+const tubeEl = $('tube'), deck = $('deck');
+
+function standby() {
+  leavePick();
+  S.mode = 'standby'; S.busy = false; S.confirm = null;
+  tubeEl.dataset.power = 'standby';
+  lamp('pwr', 'warn');
+  T.lines = [cells(''), cells('AUDIO CONTROL TERMINAL'), cells('SYSTEM DORMANT.', DIM), cells(''), cells('PRESS ANY KEY TO WAKE.')];
+  T.input = null; T.head = false;
+  sync();
+  refreshStatus(true);
+}
+
+let wakeLock = null;
+async function stayAwake() {
+  if (!CFG.keepAwake || !navigator.wakeLock || S.mode === 'standby') return;
+  try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) { wakeLock = null; }
+}
+function restNow() { try { if (wakeLock) wakeLock.release(); } catch (e) { /* already gone */ } wakeLock = null; }
+
+async function wake() {
+  if (S.mode !== 'standby') return;
+  S.mode = 'boot'; S.busy = true; S.lastKey = Date.now();
+  await Promise.race([Sound.start(), sleep(300)]);
+  for (let i = 0; i < 8 && !Sound.running; i++) await sleep(40);
+  Sound.power(); Sound.humOn();
+  tubeEl.dataset.power = 'on';
+  lamp('pwr', 'go');
+  T.lines = []; T.input = null;
+  sync();
+  refreshStatus(true);
+  stayAwake();
+  await sleep(isReduced() ? 80 : 950);
+  S.mode = 'command';
+  turn(bootSequence);
+}
+
+/* Is the archive really there? Checked for real, not for show. */
+async function linkState() {
+  const relink = 'TYPE LINK TO CONNECT SPOTIFY.';
+  if (Music.kind === 'demo') return { label: 'DEMO UNIT', ok: false, hint: null };
+  if (!Music.linked()) return { label: 'NOT LINKED', ok: false, hint: relink };
+  try { applyState(await withTimeout(Music.state(), 4000)); return { label: 'LINKED', ok: true, hint: null }; }
+  catch (err) {
+    const code = err instanceof MusicError ? err.code : '';
+    if (code === 'NOT_LINKED') return { label: 'NOT LINKED', ok: false, hint: relink };
+    if (code === 'NOT_ALLOWED') return { label: 'REFUSED', ok: false, hint: FAULTS.NOT_ALLOWED[0] };
+    if (code === 'PREMIUM') return { label: 'REFUSED', ok: false, hint: FAULTS.PREMIUM[0] };
+    return { label: 'NO SIGNAL', ok: false, hint: 'CHECK THE WI-FI.' };
+  }
+}
+
+async function bootSequence() {
+  await arrival;
+  const h = new Date().getHours();
+  const greeting = h < 12 ? 'GOOD MORNING' : h < 18 ? 'GOOD AFTERNOON' : 'GOOD EVENING';
+  await say(NAME, { cps: 60 });
+  await say('AUDIO CONTROL TERMINAL', { a: DIM });
+  await say([['MEMORY ........ ', DIM], ['OK', N]], { gap: 110 });
+  await say([['SOUND ......... ', DIM], Sound.on ? ['OK', N] : ['OFF', ALERT]], { gap: 110 });
+  const link = await linkState();
+  await say([['ARCHIVE ....... ', DIM], [link.label, link.ok ? N : ALERT]], { gap: 160 });
+  await say('');
+  await say(greeting + ', CREW.');
+  if (linkNote) {
+    const note = linkNote;
+    linkNote = null;
+    if (note.status === 'linked') await say('SPOTIFY LINK COMPLETE.');
+    else {
+      Sound.error();
+      await say(note.status === 'refused' ? 'SPOTIFY LINK WAS REFUSED.' : 'SPOTIFY LINK FAILED.', { a: ALERT });
+      if (note.detail) await say(String(note.detail).slice(0, 70), { a: DIM });
+    }
+  }
+  if (link.hint) await say(link.hint);
+  else await say('TYPE HELP TO SEE COMMANDS.', { a: DIM });
+  if (Sound.on && !Sound.running) await say('SOUND IS LOCKED. TAP THE SCREEN ONCE.', { a: DIM });
+  sync();
+}
+
+/* ═════════ Taking a line ═════════ */
+function openPrompt() {
+  const prompt = S.mode === 'song' ? 'SONG> ' : S.mode === 'pick' ? 'NUMBER> ' : S.mode === 'confirm' ? 'YES OR NO> ' : '> ';
+  T.input = { prompt, text: '' };
+  S.hIndex = S.history.length;
+  resetBlink();
+}
+
+async function turn(fn) {
+  S.busy = true; T.input = null; T.head = true; touch();
+  try { await fn(); }
+  catch (err) {
+    console.error(err);
+    leavePick();
+    S.mode = 'command';
+    Sound.error();
+    await say('SYSTEM FAULT. TRY AGAIN.', { a: ALERT });
+  }
+  T.head = false; S.busy = false;
+  if (S.mode === 'standby') touch(); else openPrompt();
+}
+
+function submit() {
+  const prompt = T.input.prompt;
+  let raw = T.input.text.trim().replace(/ +/g, ' ');
+  if (S.mode === 'pick' && raw === '' && S.pick && S.pick.sel >= 0) raw = String(S.pick.sel + 1);
+  if (S.mode === 'command' && raw && S.history[S.history.length - 1] !== raw) {
+    S.history.push(raw);
+    if (S.history.length > 30) S.history.shift();
+  }
+  addLine([...cells(prompt, DIM), ...cells(raw)]);
+  T.input = null;
+  logLine(prompt + raw);
+  Sound.feed();
+  turn(() => handle(raw));
+}
+
+async function handle(raw) {
+  if (S.mode === 'song') {
+    S.mode = 'command';
+    if (!raw) { await say('CANCELLED.'); return; }
+    return findSong(raw, S.intent);
+  }
+  if (S.mode === 'pick') return pick(raw);
+  if (S.mode === 'confirm') {
+    const go = S.confirm;
+    S.confirm = null; S.mode = 'command';
+    if (go && (raw === 'YES' || raw === 'Y')) return go();
+    await say('CANCELLED.');
+    return;
+  }
+  if (!raw) return;
+
+  const cmd = parse(raw);
+  if (!cmd.text) { await say('PLEASE WHAT?'); return; }
+
+  switch (cmd.word) {
+    case 'HELP': return cmd.rest === '2' || cmd.rest === 'MORE' ? helpMore() : help();
+    case 'PLAY':
+    case 'QUEUE': {
+      const intent = cmd.word === 'QUEUE' ? 'queue' : 'play';
+      if (!Music.linked()) return unlinked();
+      if (cmd.polite) await say('SINCE YOU ASKED NICELY.', { a: DIM });
+      if (cmd.rest) return findSong(cmd.rest, intent);
+      S.mode = 'song'; S.intent = intent;
+      await say(intent === 'queue' ? 'WHICH SONG SHALL I LINE UP?' : 'WHICH SONG?');
+      return;
+    }
+    case 'PAUSE': {
+      if (!Music.linked()) return unlinked();
+      await freshen();
+      if (!P.playing) { await say(P.track ? 'ALREADY ON HOLD.' : 'NOTHING IS PLAYING.'); return; }
+      if (!(await attempt(() => Music.pause())).ok) return;
+      P.pos = posNow(); P.at = Date.now(); P.playing = false;
+      changed(); sync();
+      Sound.okTone();
+      await say('MUSIC ON HOLD.');
+      return;
+    }
+    case 'RESUME': {
+      if (!Music.linked()) return unlinked();
+      await freshen();
+      if (P.playing) { await say('ALREADY PLAYING.'); return; }
+      if (!P.track) { await say('NOTHING TO RESUME. TYPE PLAY.'); return; }
+      if (!(await attempt(() => Music.resume())).ok) return;
+      P.at = Date.now(); P.playing = true;
+      changed(); sync();
+      Sound.okTone();
+      await say('PLAYBACK RESUMED.');
+      return;
+    }
+    case 'SKIP': {
+      if (!Music.linked()) return unlinked();
+      await freshen();
+      if (!P.track) { await say('NOTHING IS PLAYING.'); return; }
+      const before = idOf(P.track);
+      if (!(await attempt(() => Music.next())).ok) return;
+      S.epoch++;
+      /* The speaker takes a moment to move on. Ask until it has, three times at most. */
+      for (let i = 0; i < 3; i++) {
+        await sleep(Music.kind === 'demo' ? 30 : 700);
+        await freshen();
+        if (idOf(P.track) !== before) break;
+      }
+      changed();
+      Sound.okTone();
+      if (P.track && P.playing && idOf(P.track) !== before) await say([['NOW PLAYING: ', DIM], [P.track.title, N]]);
+      else await say(P.track ? 'SKIPPED.' : 'SKIPPED. NOTHING ELSE IN LINE.');
+      return;
+    }
+    case 'VOLUME': return volume(cmd.rest);
+    case 'LOUDER': return volume('UP');
+    case 'QUIETER': return volume('DOWN');
+    case 'STATUS': return status();
+    case 'SPEAKER': return speaker();
+    case 'SOUND': {
+      const on = cmd.rest === 'ON' ? true : cmd.rest === 'OFF' ? false : !Sound.on;
+      setSound(on);
+      await say(on ? 'TERMINAL SOUND ON.' : 'TERMINAL SOUND OFF.');
+      return;
+    }
+    case 'CLEAR': T.lines = []; touch(); return;
+    case 'TEST': return test();
+    case 'SLEEP':
+      await say('GOOD NIGHT, CREW.');
+      await sleep(500);
+      if (P.playing) {
+        try { await Music.pause(); P.pos = posNow(); P.playing = false; S.epoch++; } catch (e) { /* the music can stay on */ }
+      }
+      restNow();
+      standby();
+      return;
+    case 'LINK': {
+      if (Music.kind === 'demo') {
+        await say('THIS IS A DEMO UNIT.', { a: ALERT });
+        await say('PUT A CLIENT ID IN CONFIG.JS. SEE THE README.');
+        return;
+      }
+      if (Music.linked()) { await say('ALREADY LINKED.'); return; }
+      if (!Music.canLogin()) {
+        Sound.error();
+        await say('LINK NEEDS A SECURE ADDRESS.', { a: ALERT });
+        await say('OPEN THIS PAGE OVER HTTPS.');
+        return;
+      }
+      await say('OPENING SPOTIFY. LOG IN THERE.');
+      await sleep(700);
+      location.assign(await Music.loginUrl());
+      await sleep(6000);               // the page is on its way out
+      return;
+    }
+    case 'UNLINK':
+      if (Music.kind === 'demo' || !Music.linked()) { await say('NOTHING IS LINKED.'); return; }
+      S.mode = 'confirm';
+      S.confirm = async () => {
+        Music.unlink();
+        P.track = null; P.playing = false; P.volume = null; P.device = null; S.epoch++;
+        sync();
+        await say('LINK REMOVED.');
+      };
+      await say('REMOVE THE SPOTIFY LINK?', { a: ALERT });
+      await say('TYPE YES TO REMOVE IT.', { a: DIM });
+      return;
+    case 'HELLO': await say('HELLO, CREW.'); return;
+    case 'THANK': await say('YOU ARE WELCOME.'); return;
+    case 'WHO': await say('I AM ' + NAME + '. I LOOK AFTER THE MUSIC.'); return;
+    default: {
+      Sound.error();
+      const guess = nearest(cmd.typed);
+      await say('UNKNOWN COMMAND: ' + cmd.typed + '.', { a: ALERT });
+      if (guess) await say('DID YOU MEAN ' + guess + '?');
+      else if (cmd.more) await say('TO PLAY A SONG, TYPE PLAY FIRST.');
+      else await say('TYPE HELP TO SEE COMMANDS.');
+    }
+  }
+}
+
+/* ═════════ Commands ═════════ */
+async function table(title, rows) {
+  await say(title, { a: DIM });
+  for (const [c, d] of rows) await say([[' ' + c.padEnd(9), N], [d, DIM]], { cps: 150, gap: 30 });
+}
+
+async function help() {
+  if (T.rows < 10) {
+    await say('COMMANDS', { a: DIM });
+    await say(' PLAY  QUEUE  PAUSE  RESUME', { cps: 150, gap: 30 });
+    await say(' SKIP  VOLUME  STATUS', { cps: 150, gap: 30 });
+    return;
+  }
+  await table('COMMANDS', [
+    ['PLAY', 'FIND AND PLAY A SONG'], ['QUEUE', 'PLAY A SONG NEXT'], ['PAUSE', 'HOLD THE MUSIC'], ['RESUME', 'CARRY ON'],
+    ['SKIP', 'GO TO THE NEXT SONG'], ['VOLUME', 'SET LOUDNESS, 0 TO 9'], ['STATUS', 'SHOW WHAT IS PLAYING'],
+  ]);
+  await say('FOR MORE, TYPE HELP 2.', { a: DIM });
+}
+
+async function helpMore() {
+  if (T.rows < 10) {
+    await say('MORE COMMANDS', { a: DIM });
+    await say(' SPEAKER  SOUND  CLEAR  TEST', { cps: 150, gap: 30 });
+    await say(' LINK  UNLINK  GOOD NIGHT', { cps: 150, gap: 30 });
+    return;
+  }
+  await table('MORE COMMANDS', [
+    ['SPEAKER', 'CHOOSE WHERE MUSIC PLAYS'], ['SOUND', 'TERMINAL SOUND ON OR OFF'], ['CLEAR', 'WIPE THE SCREEN'],
+    ['TEST', 'CHECK SCREEN AND SOUND'], ['LINK', 'CONNECT SPOTIFY'], ['UNLINK', 'DISCONNECT SPOTIFY'],
+  ]);
+  await say('GOOD NIGHT PUTS ME TO SLEEP.', { a: DIM });
+}
+
+function clip(s, n) { s = norm(s); return s.length <= n ? s.padEnd(n) : s.slice(0, Math.max(0, n - 2)) + '..'; }
+
+/* Print a numbered list and wait for a choice: a number, or the arrow keys and ENTER. */
+async function offer(items, toRow, hint, onPick) {
+  const room = Math.max(2, T.rows - 2);
+  if (items.length > room) items = items.slice(0, room);
+  const rows = [];
+  for (let i = 0; i < items.length; i++) {
+    const line = await say(toRow(items[i], i), { cps: 170, gap: 30 });
+    while (line.length < T.cols) line.push({ c: ' ', a: N });      // so a highlight bar spans the row
+    for (const cell of line) cell.base = cell.a;
+    rows.push(line);
+  }
+  await say(hint, { a: DIM });
+  S.mode = 'pick';
+  S.pick = { items, rows, sel: -1, onPick };
+}
+
+function highlight(index) {
+  const pk = S.pick;
+  if (!pk) return;
+  pk.rows.forEach((row, i) => { for (const cell of row) cell.a = i === index ? INV : cell.base; });
+  pk.sel = index;
+  touch();
+}
+
+function leavePick() {
+  const pk = S.pick;
+  if (!pk) return;
+  for (const row of pk.rows) {
+    for (const cell of row) cell.a = cell.base;
+    while (row.length && row[row.length - 1].c === ' ') row.pop();
+  }
+  S.pick = null;
+  touch();
+}
+
+async function pick(raw) {
+  const pk = S.pick;
+  if (!pk) { S.mode = 'command'; return; }
+  if (raw === '' || raw === '0' || raw === 'CANCEL' || raw === 'NO') {
+    leavePick(); S.mode = 'command';
+    await say('CANCELLED.');
+    return;
+  }
+  const n = parseInt(raw, 10);
+  if (String(n) !== raw || n < 1 || n > pk.items.length) {
+    Sound.error();
+    await say('TYPE A NUMBER FROM 1 TO ' + pk.items.length + '.', { a: ALERT });
+    await say('TYPE 0 TO CANCEL.', { a: DIM });
+    return;                              // still choosing
+  }
+  leavePick(); S.mode = 'command';
+  await pk.onPick(pk.items[n - 1]);
+}
+
+async function findSong(q, intent) {
+  const line = addLine(cells('SEARCHING ARCHIVE '));
+  logLine('SEARCHING ARCHIVE');
+  touch();
+  Sound.seek(1.1);
+  let settled = false;
+  const pending = Music.search(q).then((v) => ({ ok: true, v }), (e) => ({ ok: false, e })).finally(() => { settled = true; });
+  /* Nine dots at least; more while the archive is still thinking. */
+  for (let i = 0; i < 9 || (!settled && line.length < T.cols - 1); i++) {
+    line.push({ c: '.', a: DIM });
+    touch();
+    await sleep(isReduced() ? 20 : 120);
+  }
+  Sound.feed();
+  const res = await pending;
+  if (!res.ok) { await fault(res.e); return; }
+  const found = res.v;
+  if (!found.length) {
+    Sound.error();
+    if (found.hidden) { await say('THAT ONE IS FOR GROWN-UPS ONLY.', { a: ALERT }); return; }
+    await say('NOTHING FOUND FOR ' + q + '.', { a: ALERT });
+    await say('CHECK THE SPELLING AND TRY AGAIN.');
+    return;
+  }
+  if (found.length === 1) return commit(found[0], intent);
+  if (found.length + 3 <= T.rows) await say(found.length + ' FOUND.', { a: DIM });
+  const aw = Math.max(8, Math.min(16, Math.floor(T.cols * 0.3))), tw = T.cols - 6 - aw;
+  await offer(
+    found,
+    (t, i) => [[' ' + (i + 1) + ' ', INV], [' ' + clip(t.title, tw) + '  ', N], [clip(t.artist, aw).trimEnd(), DIM]],
+    'TYPE THE NUMBER OF YOUR SONG.',
+    (t) => commit(t, intent),
+  );
+}
+
+async function commit(track, intent) {
+  if (intent === 'queue') await freshen();
+  if (intent === 'queue' && P.track && P.playing) {
+    const r = await attempt(() => Music.enqueue(track));
+    if (!r.ok) return;
+    changed();
+    Sound.okTone();
+    await say([['LINED UP: ', DIM], [track.title, N]]);
+    if (r.value) await say('NUMBER ' + r.value + ' IN LINE.', { a: DIM });
+    return;
+  }
+  await say([['LOADING ', DIM], [track.title, N]]);
+  if (!(await attempt(() => Music.play(track))).ok) return;
+  P.track = track; P.playing = true; P.pos = 0; P.at = Date.now();
+  changed(); sync();
+  Sound.okTone();
+  await say('PLAYBACK STARTED.');
+  if (Music.kind === 'demo' && !S.toldDemo) { S.toldDemo = true; await say('DEMO UNIT. NO MUSIC IS SENT.', { a: DIM }); }
+}
+
+async function volume(rest) {
+  if (!Music.linked()) return unlinked();
+  await freshen();
+  let n = P.volume == null ? 5 : P.volume;
+  if (rest === '') {
+    await say(P.volume == null ? 'VOLUME IS NOT KNOWN YET.' : 'VOLUME IS ' + n + '.');
+    await say('TYPE VOLUME AND A NUMBER, 0 TO 9.', { a: DIM });
+    return;
+  }
+  if (rest === 'UP') n++;
+  else if (rest === 'DOWN') n--;
+  else if (/^[0-9]$/.test(rest)) n = +rest;
+  else { Sound.error(); await say('VOLUME GOES FROM 0 TO 9.', { a: ALERT }); return; }
+  const cap = Math.max(0, Math.min(9, Number(CFG.maxVolume)));
+  n = Math.max(0, Math.min(9, n));
+  if (n > cap) { n = cap; await say('LOUDEST ALLOWED IS ' + cap + '.', { a: ALERT }); }
+  if (!(await attempt(() => Music.volume(n))).ok) return;
+  P.volume = n;
+  changed(); refreshStatus(true);
+  Sound.okTone();
+  await say([['VOLUME ' + n + '  ', N], [BLOCK.repeat(n), N], [SHADE.repeat(9 - n), DIM]]);
+}
+
+async function status() {
+  if (!Music.linked()) return unlinked();
+  await freshen();
+  if (!P.track) {
+    await say('NOTHING IS PLAYING.');
+    await say('TYPE PLAY TO CHOOSE A SONG.', { a: DIM });
+    return;
+  }
+  await say([[P.playing ? 'NOW PLAYING: ' : 'ON HOLD: ', DIM], [P.track.title, N]]);
+  if (P.track.artist) await say([['BY ', DIM], [P.track.artist, N]]);
+  await say(clock(posNow()) + ' OF ' + clock(P.track.dur) + (P.volume == null ? '' : '   VOLUME ' + P.volume), { a: DIM });
+  if (P.device && P.device.name) await say([['ON ', DIM], [P.device.name, N]]);
+  let coming = [];
+  try { coming = await withTimeout(Music.queue(), 4000); } catch (e) { coming = []; }
+  if (coming.length) await say([['NEXT IN LINE: ', DIM], [coming[0].title, N]]);
+}
+
+async function speaker() {
+  if (!Music.linked()) return unlinked();
+  const res = await attempt(() => Music.speakers());
+  if (!res.ok) return;
+  const list = res.value;
+  if (!list.length) { await fault(new MusicError('NO_SPEAKER')); return; }
+  await say('SPEAKERS', { a: DIM });
+  await offer(
+    list,
+    (d, i) => [[' ' + (i + 1) + ' ', INV], [' ' + clip(d.name, Math.max(8, T.cols - 16)) + ' ', N], [d.chosen ? 'CHOSEN' : d.active ? 'PLAYING' : '', DIM]],
+    'TYPE THE NUMBER OF THE SPEAKER.',
+    async (d) => {
+      if (!(await attempt(() => Music.useSpeaker(d))).ok) return;
+      changed();
+      Sound.okTone();
+      await say([['MUSIC WILL PLAY ON ', DIM], [d.name, N]]);
+    },
+  );
+}
+
+/* The specimen sheet: every glyph, every attribute, every sound, on request. */
+async function test() {
+  await say('DISPLAY TEST', { a: DIM });
+  await say('ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+  await say('0123456789 .,:;!?\'"-+/()<>=*#&%$@');
+  await say([['NORMAL ', N], ['DIM ', DIM], ['ALERT ', ALERT], [' INVERSE ', INV]]);
+  await say([[BLOCK.repeat(6), N], [SHADE.repeat(6), DIM], [' ' + NOTE + ' ' + HOLD, N]]);
+  await say('SOUND TEST', { a: DIM });
+  const run = [
+    ['KEY', () => Sound.key(false)], ['PRINT', () => Sound.seek(0.35)], ['CONFIRM', () => Sound.okTone()],
+    ['REFUSE', () => Sound.deny()], ['FAULT', () => Sound.error()], ['POWER', () => Sound.power()],
+  ];
+  for (const [label, fn] of run) {
+    await say(' ' + label, { gap: 250 });
+    fn();
+    await sleep(label === 'POWER' ? 1200 : 550);
+  }
+  await say('TEST COMPLETE.');
+}
+
+function setSound(on) {
+  Sound.set(on);
+  store.setItem('music6000.sound', on ? '1' : '0');
+  lamp('snd', on ? 'go' : 'off');
+}
+
+/* ═════════ Keys ═════════ */
+const keyEl = {};
+
+function press(k) {
+  S.lastKey = Date.now();
+  if (S.mode === 'standby') { wake(); return; }
+  if (CFG.keyClicks && k !== 'UP' && k !== 'DOWN') Sound.key(k === ' ' || k === 'ENTER');
+  if (S.busy || !T.input) return;
+  const inp = T.input, max = T.cols - inp.prompt.length - 1;
+  if (k === 'ENTER') { submit(); return; }
+  if (k === 'UP' || k === 'DOWN') { arrow(k === 'UP' ? -1 : 1); return; }
+  if (k === 'RUBOUT') { if (inp.text) inp.text = inp.text.slice(0, -1); else Sound.deny(); }
+  else if (k === 'CLR') inp.text = '';
+  else if (inp.text.length < max) inp.text += k;
+  else Sound.deny();
+  resetBlink();
+}
+
+/* Up and down: move through a list when one is offered, otherwise through earlier commands. */
+function arrow(step) {
+  if (S.mode === 'pick' && S.pick) {
+    const n = S.pick.items.length;
+    highlight(S.pick.sel < 0 ? (step > 0 ? 0 : n - 1) : (S.pick.sel + step + n) % n);
+    if (CFG.keyClicks) Sound.feed();
+    return;
+  }
+  if (S.mode !== 'command' || !S.history.length) { Sound.deny(); return; }
+  S.hIndex = Math.max(0, Math.min(S.history.length, S.hIndex + step));
+  T.input.text = S.hIndex < S.history.length ? S.history[S.hIndex] : '';
+  resetBlink();
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const name = e.key || '';
+  if (S.mode === 'standby') {
+    if (name === 'Shift' || name === 'CapsLock' || name === 'Meta' || name === 'Control' || name === 'Alt') return;
+    e.preventDefault();
+    Sound.start();
+    press('ENTER');
+    return;
+  }
+  let k = null;
+  if (name === 'Enter') k = 'ENTER';
+  else if (name === 'Backspace' || name === 'Delete') k = 'RUBOUT';
+  else if (name === 'Escape') k = 'CLR';
+  else if (name === 'ArrowUp') k = 'UP';
+  else if (name === 'ArrowDown') k = 'DOWN';
+  else if (name === 'Tab') { e.preventDefault(); return; }
+  else if (name.length === 1 && name !== BLOCK && name !== SHADE && MASK[name.toUpperCase()]) k = name.toUpperCase();
+  if (!k) return;
+  e.preventDefault();
+  if (e.repeat && k !== 'RUBOUT' && k !== 'UP' && k !== 'DOWN') return;
+  const b = keyEl[k];
+  if (b) { b.classList.add('down'); setTimeout(() => b.classList.remove('down'), 90); }
+  Sound.start();
+  press(k);
+});
+
+/* Any key release or touch is another chance to unlock sound, should the browser have held it back. */
+window.addEventListener('keyup', () => { Sound.start(); });
+window.addEventListener('touchend', () => { Sound.start(); }, { passive: true });
+window.addEventListener('click', () => { Sound.start(); });
+tubeEl.addEventListener('click', () => { if (S.mode === 'standby') wake(); });
+
+/* The on-screen keyboard is a fallback for when no keyboard is connected. Built only if asked for. */
+const held = new Map();
+function buildDeck() {
+  if (deck.childNodes.length) return;
+  const rows = [[...'1234567890'], [...'QWERTYUIOP'], [...'ASDFGHJKL'], ['CLR', ...'ZXCVBNM', 'RUBOUT'], [' ', 'ENTER']];
+  const label = { CLR: 'CLR', RUBOUT: 'RUB OUT', ' ': 'SPACE', ENTER: 'ENTER' };
+  const spoken = { CLR: 'Clear line', RUBOUT: 'Rub out', ' ': 'Space', ENTER: 'Enter' };
+  const kind = { CLR: 'wide clr', RUBOUT: 'wide rub', ' ': 'wide', ENTER: 'wide go' };
+  for (const row of rows) for (const k of row) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'key' + (kind[k] ? ' ' + kind[k] : '');
+    b.dataset.key = k;
+    b.tabIndex = -1;
+    b.textContent = label[k] || k;
+    b.setAttribute('aria-label', spoken[k] || k);
+    deck.appendChild(b);
+    keyEl[k] = b;
+  }
+  deck.addEventListener('pointerdown', (e) => {
+    const b = e.target.closest ? e.target.closest('.key') : null;
+    if (!b) return;
+    e.preventDefault();
+    b.classList.add('down');
+    const h = { el: b, timer: 0, rep: 0 };
+    held.set(e.pointerId, h);
+    /* A touch only unlocks sound when the finger lifts, so the wake-up waits for that. */
+    if (S.mode === 'standby') { S.armed = true; return; }
+    const k = b.dataset.key;
+    press(k);
+    if (k === 'RUBOUT') h.timer = setTimeout(() => { h.rep = setInterval(() => press(k), 75); }, 420);
+  });
+  deck.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+function lift(e) {
+  const h = held.get(e.pointerId);
+  if (h) {
+    held.delete(e.pointerId);
+    h.el.classList.remove('down');
+    clearTimeout(h.timer);
+    clearInterval(h.rep);
+    if (S.mode !== 'standby' && S.mode !== 'boot' && CFG.keyClicks) { Sound.start(); Sound.keyUp(); }
+  }
+  if (S.armed) { S.armed = false; wake(); }
+}
+window.addEventListener('pointerup', lift);
+window.addEventListener('pointercancel', lift);
+
+function showDeck(on) {
+  if (on) buildDeck();
+  deck.hidden = !on;
+  const b = $('keys');
+  if (b) b.setAttribute('aria-pressed', on ? 'true' : 'false');
+}
+
+/* Fewer, larger characters when the tube has the whole screen; more when it shares it with keys. */
+const wantColumns = (width) => (deck.hidden
+  ? (width >= 880 ? 40 : width >= 520 ? 34 : 28)
+  : (width >= 880 ? 48 : width >= 520 ? 38 : 30));
+
+/* ═════════ Switch on ═════════ */
+if (store.getItem('music6000.sound') === '0') Sound.set(false);
+showDeck(!!CFG.screenKeys);
+const keysButton = $('keys');
+if (keysButton) {
+  keysButton.hidden = !CFG.keysToggle;
+  keysButton.addEventListener('click', () => { showDeck(deck.hidden); keysButton.blur(); });
+}
+const linkLabel = $('lamp-link') && $('lamp-link').querySelector('b');
+if (linkLabel) linkLabel.textContent = Music.kind === 'demo' ? 'LINK · DEMO' : 'LINK';
+
+initTube({ stage: $('stage'), core: $('crt-core'), bloom: $('crt-bloom'), rast: $('crt-raster'), log: $('sr-log') }, wantColumns);
+standby();
+
+setInterval(() => {
+  refreshStatus();
+  /* A song has run out by our reckoning: look now rather than wait for the next regular reading. */
+  if (P.track && P.playing && P.track.dur && posNow() >= P.track.dur && Date.now() - S.lastPull > 1500) pull();
+}, 500);
+setInterval(pull, Music.pollMs);
+setInterval(() => {
+  const limit = Number(CFG.sleepAfterMinutes) * 60000;
+  if (limit > 0 && S.mode !== 'standby' && S.mode !== 'boot' && !S.busy && Date.now() - S.lastKey > limit) { restNow(); standby(); }
+}, 15000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { stayAwake(); pull(); } });

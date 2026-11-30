@@ -1,0 +1,302 @@
+/* The Spotify link.
+   Login is the Authorization Code flow with PKCE, which needs no server and no secret: the Client ID
+   in config.js is public by design, and the tokens live only in this browser's storage.
+   Everything the browser provides (fetch, storage, crypto, clock) is passed in, so this file can be
+   tested without a browser and without Spotify.
+
+   Calls used, all on https://api.spotify.com/v1:
+     GET  /search?q&type=track&limit         find songs (limit is capped at 10 for personal apps)
+     GET  /me/player                          what is playing, and where (204 when nothing is)
+     GET  /me/player/devices                  speakers that can be controlled right now
+     PUT  /me/player/play?device_id           start a song (body {uris:[...]}) or resume (no body)
+     PUT  /me/player/pause
+     POST /me/player/next
+     POST /me/player/queue?uri&device_id      play a song after the current one
+     GET  /me/player/queue
+     PUT  /me/player/volume?volume_percent
+     PUT  /me/player                          move the music to another speaker (body {device_ids:[id]})
+   Playback control only works on a Spotify Premium account. */
+
+export class MusicError extends Error {
+  constructor(code, detail = '') {
+    super(detail ? code + ': ' + detail : code);
+    this.name = 'MusicError';
+    this.code = code;
+    this.detail = detail;
+  }
+}
+
+export const SCOPES = 'user-read-playback-state user-read-currently-playing user-modify-playback-state user-read-private';
+
+const TOKENS = 'music6000.tokens', PKCE = 'music6000.pkce', SPEAKER = 'music6000.speaker';
+const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+const b64url = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+/* Volume on the terminal runs 0 to 9. Spotify's runs 0 to 100. */
+export const toPercent = (n) => Math.round(Math.max(0, Math.min(9, n)) * 100 / 9);
+export const fromPercent = (p) => Math.round(Math.max(0, Math.min(100, p)) * 9 / 100);
+
+export function createSpotify(opts) {
+  const {
+    clientId, redirectUri, storage, market = '', blockExplicit = true,
+    authBase = 'https://accounts.spotify.com', apiBase = 'https://api.spotify.com/v1',
+    now = () => Date.now(),
+  } = opts;
+  const fetchFn = opts.fetch, cryptoObj = opts.crypto;
+
+  function read(key) { try { return JSON.parse(storage.getItem(key) || 'null'); } catch (e) { return null; } }
+  function write(key, value) {
+    try { if (value == null) storage.removeItem(key); else storage.setItem(key, JSON.stringify(value)); }
+    catch (e) { /* storage blocked or full: carry on with what is in memory */ }
+  }
+
+  let tokens = read(TOKENS), refreshing = null;
+
+  /* ── Login ── */
+
+  const canLogin = () => !!(cryptoObj && cryptoObj.subtle && cryptoObj.getRandomValues);
+
+  function randomString(n) {
+    const bytes = new Uint8Array(n);
+    cryptoObj.getRandomValues(bytes);
+    let s = '';
+    for (const b of bytes) s += ALPHABET[b & 63];
+    return s;
+  }
+
+  /* The address to send the browser to. Spotify sends it back to redirectUri with ?code=… */
+  async function loginUrl() {
+    const verifier = randomString(64), state = randomString(16);
+    const digest = await cryptoObj.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+    write(PKCE, { verifier, state });
+    const q = new URLSearchParams({
+      client_id: clientId,
+      response_type: 'code',
+      redirect_uri: redirectUri,
+      scope: SCOPES,
+      code_challenge_method: 'S256',
+      code_challenge: b64url(new Uint8Array(digest)),
+      state,
+    });
+    return authBase + '/authorize?' + q;
+  }
+
+  async function tokenRequest(params) {
+    let res;
+    try {
+      res = await fetchFn(authBase + '/api/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams(params).toString(),
+      });
+    } catch (e) { throw new MusicError('OFFLINE'); }
+    let data = null;
+    try { data = await res.json(); } catch (e) { data = null; }
+    if (!res.ok || !data || !data.access_token) {
+      const why = (data && (data.error_description || data.error)) || 'status ' + res.status;
+      throw new MusicError(data && data.error === 'invalid_grant' ? 'NOT_LINKED' : 'LINK_FAILED', String(why));
+    }
+    return data;
+  }
+
+  /* A refresh does not always hand back a new refresh token; when it does not, the old one stays good. */
+  function keep(data) {
+    tokens = {
+      access: data.access_token,
+      refresh: data.refresh_token || (tokens && tokens.refresh) || null,
+      expires: now() + (Number(data.expires_in) || 3600) * 1000,
+    };
+    write(TOKENS, tokens);
+  }
+
+  /* Call on every page load with location.search. Says what, if anything, came back from Spotify. */
+  async function finishLogin(search) {
+    const q = new URLSearchParams(search || '');
+    if (!q.has('code') && !q.has('error')) return { status: 'none' };
+    const saved = read(PKCE);
+    write(PKCE, null);
+    if (q.has('error')) return { status: 'refused', detail: q.get('error') };
+    if (!saved || !saved.state || saved.state !== q.get('state')) return { status: 'failed', detail: 'the reply did not match the request' };
+    try {
+      keep(await tokenRequest({
+        grant_type: 'authorization_code',
+        code: q.get('code'),
+        redirect_uri: redirectUri,
+        client_id: clientId,
+        code_verifier: saved.verifier,
+      }));
+      return { status: 'linked' };
+    } catch (err) {
+      return { status: 'failed', detail: err.detail || err.code || 'unknown' };
+    }
+  }
+
+  function unlink() { tokens = null; write(TOKENS, null); }
+
+  /* One refresh at a time, however many calls are waiting on it. */
+  function refresh() {
+    if (!tokens || !tokens.refresh) { unlink(); return Promise.reject(new MusicError('NOT_LINKED')); }
+    if (!refreshing) {
+      refreshing = tokenRequest({ grant_type: 'refresh_token', refresh_token: tokens.refresh, client_id: clientId })
+        .then(keep, (err) => { if (err.code === 'NOT_LINKED') unlink(); throw err; })
+        .finally(() => { refreshing = null; });
+    }
+    return refreshing;
+  }
+
+  async function accessToken() {
+    if (!tokens) throw new MusicError('NOT_LINKED');
+    if (tokens.expires - now() < 60000) await refresh();
+    return tokens.access;
+  }
+
+  /* ── Calls ── */
+
+  function fault(status, data, text) {
+    const e = data && data.error && typeof data.error === 'object' ? data.error : {};
+    const reason = String(e.reason || '').toUpperCase();
+    const msg = String(e.message || text || '').toLowerCase().slice(0, 200);
+    if (status === 401) return new MusicError('NOT_LINKED', msg);
+    if (status === 429) return new MusicError('BUSY', msg);
+    if (reason === 'NO_ACTIVE_DEVICE' || reason === 'DEVICE_NOT_FOUND' || (status === 404 && /device/.test(msg))) return new MusicError('NO_SPEAKER', msg);
+    if (reason === 'PREMIUM_REQUIRED' || /premium/.test(msg)) return new MusicError('PREMIUM', msg);
+    if (reason === 'VOLUME_CONTROL_DISALLOW' || /volume/.test(msg)) return new MusicError('VOLUME_FIXED', msg);
+    if (status === 403 && /not registered|developer dashboard/.test(msg)) return new MusicError('NOT_ALLOWED', msg);
+    if (status === 403) return new MusicError('RESTRICTED', msg);
+    if (status === 404) return new MusicError('NO_SPEAKER', msg);
+    return new MusicError('FAULT', status + ' ' + msg);
+  }
+
+  async function api(method, path, { query, body } = {}, again = true) {
+    const token = await accessToken();
+    const headers = { Authorization: 'Bearer ' + token };
+    if (body) headers['Content-Type'] = 'application/json';
+    let res;
+    try {
+      res = await fetchFn(apiBase + path + (query ? '?' + new URLSearchParams(query) : ''), {
+        method, headers, body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch (e) { throw new MusicError('OFFLINE'); }
+    if (res.status === 401 && again) {
+      /* The token went stale early. Get a fresh one and try once more. */
+      await refresh();
+      return api(method, path, { query, body }, false);
+    }
+    /* Player commands answer with no body, and sometimes with one that is not JSON. Both are fine. */
+    let text = '';
+    try { text = await res.text(); } catch (e) { text = ''; }
+    let data = null;
+    if (text) { try { data = JSON.parse(text); } catch (e) { data = null; } }
+    if (res.ok) return data;
+    throw fault(res.status, data, text);
+  }
+
+  const toTrack = (t) => ({
+    title: t.name || '',
+    artist: (t.artists || []).map((a) => a && a.name).filter(Boolean).join(', ') || (t.show && t.show.name) || '',
+    dur: Math.round((t.duration_ms || 0) / 1000),
+    uri: t.uri,
+    explicit: !!t.explicit,
+  });
+
+  /* Up to five songs. `hidden` on the result counts songs left out for explicit lyrics. */
+  async function search(q) {
+    const query = { q, type: 'track', limit: '10' };
+    if (market) query.market = market;
+    const data = await api('GET', '/search', { query });
+    const items = ((data && data.tracks && data.tracks.items) || []).filter((t) => t && t.uri && t.is_playable !== false);
+    const clean = blockExplicit ? items.filter((t) => !t.explicit) : items;
+    const seen = new Set(), out = [];
+    for (const t of clean.map(toTrack)) {
+      const key = (t.title + '|' + t.artist).toLowerCase();
+      if (seen.has(key)) continue;       // the same recording on another album
+      seen.add(key);
+      out.push(t);
+      if (out.length === 5) break;
+    }
+    out.hidden = items.length - clean.length;
+    return out;
+  }
+
+  async function speakers() {
+    const data = await api('GET', '/me/player/devices');
+    const chosen = read(SPEAKER);
+    return ((data && data.devices) || []).filter((d) => d && d.id && !d.is_restricted).map((d) => ({
+      id: d.id,
+      name: d.name || 'UNNAMED',
+      type: d.type || '',
+      active: !!d.is_active,
+      chosen: !!chosen && (chosen.id === d.id || chosen.name === d.name),
+      supportsVolume: d.supports_volume !== false,
+    }));
+  }
+
+  /* Where a new song should go: the chosen speaker if it is around, else whatever is playing now,
+     else the only speaker there is. */
+  async function target() {
+    const list = await speakers();
+    const pick = list.find((d) => d.chosen) || list.find((d) => d.active) || (list.length === 1 ? list[0] : null);
+    if (pick) return pick;
+    throw new MusicError(list.length ? 'CHOOSE_SPEAKER' : 'NO_SPEAKER');
+  }
+
+  async function useSpeaker(d) {
+    write(SPEAKER, { id: d.id, name: d.name });
+    try { await api('PUT', '/me/player', { body: { device_ids: [d.id], play: false } }); }
+    catch (err) {
+      /* With nothing playing there may be nothing to move. The choice is remembered either way. */
+      if (!(err instanceof MusicError) || err.code === 'OFFLINE' || err.code === 'NOT_LINKED' || err.code === 'BUSY') throw err;
+    }
+  }
+
+  async function play(track) {
+    const d = await target();
+    await api('PUT', '/me/player/play', { query: { device_id: d.id }, body: { uris: [track.uri] } });
+    return d;
+  }
+  async function enqueue(track) {
+    const d = await target();
+    await api('POST', '/me/player/queue', { query: { uri: track.uri, device_id: d.id } });
+    return null;                         // Spotify does not say where in the line it landed
+  }
+  async function pause() { await api('PUT', '/me/player/pause'); }
+  async function resume() {
+    const d = await target();
+    await api('PUT', '/me/player/play', { query: { device_id: d.id } });
+  }
+  async function next() { await api('POST', '/me/player/next'); }
+
+  async function state() {
+    const data = await api('GET', '/me/player');
+    if (!data) return { track: null, playing: false, pos: 0, volume: null, device: null };
+    const dev = data.device || null;
+    return {
+      track: data.item ? toTrack(data.item) : null,
+      playing: !!data.is_playing,
+      pos: Math.round((data.progress_ms || 0) / 1000),
+      volume: dev && typeof dev.volume_percent === 'number' ? fromPercent(dev.volume_percent) : null,
+      device: dev ? { id: dev.id, name: dev.name || '', supportsVolume: dev.supports_volume !== false } : null,
+    };
+  }
+
+  async function volume(n) {
+    const st = await state();
+    if (!st.device) throw new MusicError('NO_SPEAKER');
+    if (!st.device.supportsVolume) throw new MusicError('VOLUME_FIXED');
+    await api('PUT', '/me/player/volume', { query: { volume_percent: String(toPercent(n)) } });
+  }
+
+  async function queue() {
+    const data = await api('GET', '/me/player/queue');
+    return ((data && data.queue) || []).filter(Boolean).slice(0, 5).map(toTrack);
+  }
+
+  return {
+    kind: 'spotify',
+    pollMs: 5000,
+    linked: () => !!tokens,
+    canLogin, loginUrl, finishLogin, unlink,
+    search, play, enqueue, pause, resume, next, volume, state, queue, speakers, useSpeaker,
+  };
+}
