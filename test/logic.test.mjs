@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { FONT, MASK, norm, BLOCK, NOTE } from '../js/glyphs.js';
 import { lev } from '../js/util.js';
 import { parse, nearest, KNOWN, ALIAS } from '../js/commands.js';
-import { searchLibrary, createDemo } from '../js/music-demo.js';
+import { searchLibrary, createDemo, findArtist, albumsBy } from '../js/music-demo.js';
 
 test('every glyph is seven rows of five dots, held as nine six-bit rows', () => {
   for (const [ch, rows] of Object.entries(FONT)) {
@@ -66,6 +66,17 @@ test('other words for the same thing are understood', () => {
   assert.equal(more.word, 'HELP');
   assert.equal(more.rest, '2');
   for (const target of Object.values(ALIAS)) assert.equal(typeof target, 'string');
+});
+
+test('there are several ways to ask for albums', () => {
+  assert.deepEqual([parse('ALBUMS').word, parse('ALBUMS').rest], ['ALBUMS', '']);
+  assert.deepEqual([parse('ALBUMS QUEEN').word, parse('ALBUMS QUEEN').rest], ['ALBUMS', 'QUEEN']);
+  assert.deepEqual([parse('OPEN ALBUMS').word, parse('OPEN ALBUMS').rest], ['ALBUMS', 'ALBUMS']);
+  for (const typed of ['ALBUM QUEEN', 'ARTIST QUEEN', 'ARTISTS QUEEN', 'OPEN QUEEN', 'BROWSE QUEEN']) assert.equal(parse(typed).word, 'ALBUMS', typed);
+  assert.equal(parse('PLEASE OPEN ALBUMS BY QUEEN').rest, 'ALBUMS BY QUEEN');
+  assert.equal(nearest('ALBMS'), 'ALBUMS');
+  assert.equal(nearest('ALBUMSS'), 'ALBUMS');
+  assert.ok(KNOWN.includes('ALBUMS'));
 });
 
 test('PLEASE is noticed and then set aside', () => {
@@ -144,4 +155,45 @@ test('the demo unit plays, queues, skips and runs out like the real thing', asyn
   const rooms = await demo.speakers();
   await demo.useSpeaker(rooms[1]);
   assert.equal((await demo.state()).device.name, rooms[1].name);
+});
+
+test('the demo archive knows its artists by the names a child would type', () => {
+  assert.equal(findArtist('queen'), 'QUEEN');
+  assert.equal(findArtist('beatles'), 'THE BEATLES');
+  assert.equal(findArtist('THE BEATLES'), 'THE BEATLES');
+  assert.equal(findArtist('bowie'), 'DAVID BOWIE');
+  assert.equal(findArtist('electric light'), 'ELECTRIC LIGHT ORCHESTRA');
+  assert.equal(findArtist('beetles'), 'THE BEATLES', 'one letter out is forgiven');
+  assert.equal(findArtist('queen latifah'), '', 'every word typed has to fit');
+  assert.equal(findArtist('zzzz'), '');
+  assert.equal(findArtist(''), '');
+  assert.deepEqual(albumsBy('QUEEN').map((a) => [a.title, a.year, a.count]), [['JAZZ', '1978', 1], ['NEWS OF THE WORLD', '1977', 1], ['A NIGHT AT THE OPERA', '1975', 1]]);
+  assert.deepEqual(albumsBy('THE BEATLES').map((a) => [a.title, a.count]), [['ABBEY ROAD', 2], ['REVOLVER', 1]]);
+  assert.deepEqual(albumsBy('NOBODY'), []);
+});
+
+test('the demo unit lists albums, opens one and plays it through', async () => {
+  const clock = { t: 0 };
+  const demo = createDemo({ now: () => clock.t });
+  const found = await demo.albums('beatles');
+  assert.equal(found.artist, 'THE BEATLES');
+  const songs = await demo.albumTracks(found.albums[0]);
+  assert.deepEqual(songs.map((t) => t.title), ['HERE COMES THE SUN', "OCTOPUS'S GARDEN"]);
+  assert.equal(songs.hidden, 0);
+  assert.deepEqual(await demo.albums('nobody at all'), { artist: '', albums: [] });
+  assert.deepEqual([...(await demo.albumTracks({ id: 'NOBODY|NOTHING' }))], []);
+
+  await demo.playList(songs);
+  let st = await demo.state();
+  assert.equal(st.track.title, 'HERE COMES THE SUN');
+  assert.equal(st.playing, true);
+  assert.deepEqual((await demo.queue()).map((t) => t.title), ["OCTOPUS'S GARDEN"]);
+  clock.t = (songs[0].dur + 3) * 1000;                 // three seconds into the second song
+  st = await demo.state();
+  assert.equal(st.track.title, "OCTOPUS'S GARDEN");
+  assert.equal(st.pos, 3);
+  clock.t += songs[1].dur * 1000;                      // and the album has run out
+  st = await demo.state();
+  assert.equal(st.track, null);
+  assert.equal(st.playing, false);
 });

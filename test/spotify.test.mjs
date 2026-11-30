@@ -390,3 +390,144 @@ test('a refusal reason from the address bar is passed on only if it is a plain c
     assert.deepEqual(await sp.finishLogin('?error=' + encodeURIComponent(planted)), { status: 'refused', detail: kept });
   }
 });
+
+/* ── Albums ── */
+const artist = (id, name) => ({ id, name, type: 'artist', uri: 'spotify:artist:' + id });
+const album = (id, name, date, extra = {}) => ({
+  id, name, type: 'album', uri: 'spotify:album:' + id, release_date: date, release_date_precision: 'day', total_tracks: 12,
+  album_type: 'album', artists: [{ name: 'Whoever' }], ...extra,
+});
+/* A stand-in catalogue: who a search finds, and which albums each artist has in which group. */
+function catalogue({ artists = [], albums = {}, tracks = {} }) {
+  return (call) => {
+    if (call.path === '/v1/search') return json({ artists: { items: artists } });
+    const ofArtist = /^\/v1\/artists\/([^/]+)\/albums$/.exec(call.path);
+    if (ofArtist) {
+      const all = (albums[ofArtist[1]] || {})[call.query.include_groups] || [];
+      const offset = Number(call.query.offset), limit = Number(call.query.limit);
+      return json({ items: all.slice(offset, offset + limit), total: all.length, limit, offset, next: offset + limit < all.length ? 'https://api.spotify.com/v1/next-page' : null });
+    }
+    const ofAlbum = /^\/v1\/albums\/([^/]+)\/tracks$/.exec(call.path);
+    if (ofAlbum) return json({ items: tracks[ofAlbum[1]] || [] });
+    if (call.path === '/v1/me/player/devices') return json({ devices: [device('k', 'Kitchen', { is_active: true })] });
+    return empty();
+  };
+}
+
+test('albums finds the artist that was typed and asks for their albums ten at a time', async () => {
+  const records = Array.from({ length: 23 }, (_, i) => album('alb' + i, 'Record ' + (i + 1), String(1970 + i) + '-05-01'));
+  const { sp, fetch } = make({
+    seed: LINKED, extra: { market: 'GB' },
+    handler: catalogue({ artists: [artist('ql', 'Queen Latifah'), artist('q', 'Queen')], albums: { q: { 'album,compilation': records } } }),
+  });
+  const found = await sp.albums('QUEEN');
+  assert.equal(found.artist, 'Queen', 'the name that was typed wins over the first answer');
+  const search = fetch.calls[0];
+  assert.deepEqual([search.path, search.query.q, search.query.type, search.query.limit, search.query.market], ['/v1/search', 'QUEEN', 'artist', '5', 'GB']);
+  const asked = fetch.calls.slice(1);
+  assert.deepEqual(asked.map((c) => c.path), ['/v1/artists/q/albums', '/v1/artists/q/albums', '/v1/artists/q/albums']);
+  assert.deepEqual(asked.map((c) => c.query.offset), ['0', '10', '20']);
+  for (const c of asked) {
+    assert.equal(c.query.limit, '10', 'never more than ten at a time');
+    assert.equal(c.query.include_groups, 'album,compilation');
+    assert.equal(c.query.market, 'GB');
+    assert.equal(c.headers.Authorization, 'Bearer AT-1');
+  }
+  assert.equal(found.albums.length, 23);
+  assert.deepEqual(found.albums.slice(0, 2).map((a) => [a.title, a.year, a.id]), [['Record 23', '1992', 'alb22'], ['Record 22', '1991', 'alb21']], 'newest first');
+  assert.equal(found.albums[22].title, 'Record 1');
+});
+
+test('with no exact name, the first artist found is used; accents and capitals do not matter', async () => {
+  const one = make({ seed: LINKED, handler: catalogue({ artists: [artist('p', 'P!nk'), artist('pf', 'Pink Floyd')], albums: { p: { 'album,compilation': [album('a1', 'Trustfall', '2023-02-17')] } } }) });
+  assert.equal((await one.sp.albums('PINK')).artist, 'P!nk');
+  const two = make({ seed: LINKED, handler: catalogue({ artists: [artist('x', 'Beyonce Tribute Band'), artist('b', 'Beyoncé')], albums: { b: { 'album,compilation': [album('a2', 'Lemonade', '2016-04-23')] } } }) });
+  const found = await two.sp.albums('BEYONCE');
+  assert.equal(found.artist, 'Beyoncé');
+  assert.deepEqual(found.albums.map((a) => a.title), ['Lemonade']);
+});
+
+test('each album name is listed once, and entries that are not sound are left out', async () => {
+  const items = [
+    album('jazz2', 'Jazz', '2011-06-27'), album('jazz1', 'JAZZ', '1978-11-10'),          // the same album in two editions
+    album('plus', '+', '2011-09-09'), album('equals', '=', '2021-10-29'),                 // names that are all symbols are different albums
+    album('../../me', 'Path Trick', '2020-01-01'), album('ok/slash', 'Slash Trick', '2020-01-01'),
+    { ...album('noname', '', '2020-01-01') }, null, 'nonsense',
+    album('undated', 'No Date', undefined),
+  ];
+  const { sp, fetch } = make({ seed: LINKED, handler: catalogue({ artists: [artist('q', 'Queen')], albums: { q: { 'album,compilation': items } } }) });
+  const found = await sp.albums('queen');
+  assert.deepEqual(found.albums.map((a) => a.id), ['equals', 'plus', 'jazz2', 'undated']);
+  assert.deepEqual(found.albums.map((a) => a.year), ['2021', '2011', '2011', '']);
+  assert.ok(fetch.calls.every((c) => !c.url.includes('..')), 'nothing odd was put into an address');
+});
+
+test('an artist with no albums has their singles listed; no artist, nothing; fifty albums at most', async () => {
+  const singles = make({ seed: LINKED, handler: catalogue({ artists: [artist('n', 'Newcomer')], albums: { n: { single: [album('s1', 'First Song', '2026-05-01', { album_type: 'single' })] } } }) });
+  const found = await singles.sp.albums('newcomer');
+  assert.deepEqual(found.albums.map((a) => a.title), ['First Song']);
+  assert.deepEqual(singles.fetch.calls.slice(1).map((c) => c.query.include_groups), ['album,compilation', 'single']);
+
+  const nobody = make({ seed: LINKED, handler: catalogue({ artists: [] }) });
+  assert.deepEqual(await nobody.sp.albums('zzzz'), { artist: '', albums: [] });
+  assert.equal(nobody.fetch.calls.length, 1, 'with nobody found, no albums are asked for');
+
+  const odd = make({ seed: LINKED, handler: catalogue({ artists: [artist('../me', 'Trick'), { name: 'No Id' }, null] }) });
+  assert.deepEqual(await odd.sp.albums('trick'), { artist: '', albums: [] }, 'an artist whose id is not sound is not an artist');
+
+  const many = Array.from({ length: 80 }, (_, i) => album('m' + i, 'Volume ' + i, '2000-01-01'));
+  const prolific = make({ seed: LINKED, handler: catalogue({ artists: [artist('v', 'Various')], albums: { v: { 'album,compilation': many } } }) });
+  assert.equal((await prolific.sp.albums('various')).albums.length, 50);
+  assert.equal(prolific.fetch.calls.length, 6, 'one search and five pages of ten');
+});
+
+test('the songs on an album come in order, without the explicit ones or any that cannot be played', async () => {
+  const songs = [
+    track('t1', 'Opening', 'Queen'), track('t2', 'Rude One', 'Queen', true), track('t3', 'Closing', 'Queen'),
+    track('t4', 'Not Here', 'Queen', false, { is_playable: false }), { name: 'No Address' }, track('t5', 'Bad Address', 'Queen', false, { uri: 'https://evil.example/x' }),
+  ];
+  const { sp, fetch } = make({ seed: LINKED, extra: { market: 'GB' }, handler: catalogue({ tracks: { abc123: songs } }) });
+  const list = await sp.albumTracks({ id: 'abc123', title: 'An Album' });
+  assert.deepEqual(list.map((t) => [t.title, t.artist, t.dur, t.uri]), [['Opening', 'Queen', 200, 'spotify:track:t1'], ['Closing', 'Queen', 200, 'spotify:track:t3']]);
+  assert.equal(list.hidden, 1);
+  assert.deepEqual([fetch.calls[0].path, fetch.calls[0].query.limit, fetch.calls[0].query.market], ['/v1/albums/abc123/tracks', '50', 'GB']);
+
+  const all = make({ seed: LINKED, extra: { blockExplicit: false }, handler: catalogue({ tracks: { abc123: songs } }) });
+  const open = await all.sp.albumTracks({ id: 'abc123' });
+  assert.deepEqual(open.map((t) => t.title), ['Opening', 'Rude One', 'Closing']);
+  assert.equal(open.hidden, 0);
+
+  for (const id of ['../me/player', 'abc/def', 'abc?x=1', '', undefined, 42]) {
+    const bad = make({ seed: LINKED, handler: catalogue({}) });
+    await assert.rejects(bad.sp.albumTracks({ id }), (err) => err instanceof MusicError && err.code === 'FAULT');
+    assert.equal(bad.fetch.calls.length, 0, 'nothing may be sent for ' + String(id));
+  }
+});
+
+test('a run of songs is sent as one list, to the speaker a single song would go to', async () => {
+  const { sp, fetch } = make({ seed: LINKED, handler: catalogue({}) });
+  const run = [{ uri: 'spotify:track:a1' }, { uri: 'spotify:track:b2' }, { uri: 'spotify:track:c3' }];
+  const where = await sp.playList(run);
+  assert.equal(where.name, 'Kitchen');
+  const sent = fetch.calls[fetch.calls.length - 1];
+  assert.deepEqual([sent.method, sent.path, sent.query.device_id], ['PUT', '/v1/me/player/play', 'k']);
+  assert.deepEqual(sent.json, { uris: ['spotify:track:a1', 'spotify:track:b2', 'spotify:track:c3'] });
+
+  const long = make({ seed: LINKED, handler: catalogue({}) });
+  await long.sp.playList(Array.from({ length: 70 }, (_, i) => ({ uri: 'spotify:track:n' + i })));
+  assert.equal(long.fetch.calls[long.fetch.calls.length - 1].json.uris.length, 50, 'fifty at most');
+
+  for (const bad of [[], null, [{ uri: 'spotify:track:ok' }, { uri: 'https://evil.example/song' }], [{ uri: 'spotify:album:abc' }]]) {
+    const none = make({ seed: LINKED, handler: catalogue({}) });
+    await assert.rejects(none.sp.playList(bad), (err) => err instanceof MusicError && err.code === 'FAULT');
+    assert.equal(none.fetch.calls.length, 0, 'one bad address and nothing is sent at all');
+  }
+});
+
+test('an album that has gone is a fault of the archive, not a missing speaker', async () => {
+  const gone = () => json({ error: { status: 404, message: 'Resource not found' } }, 404);
+  const { sp } = make({ seed: LINKED, handler: gone });
+  await assert.rejects(sp.albumTracks({ id: 'abc123' }), (err) => err instanceof MusicError && err.code === 'FAULT');
+  await assert.rejects(sp.next(), (err) => err instanceof MusicError && err.code === 'NO_SPEAKER', 'from the player it still means no speaker');
+});
+

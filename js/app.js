@@ -76,7 +76,7 @@ const arrival = (async () => {
 /* The terminal's reading of what is playing. `pos` was true at time `at`. */
 const P = { track: null, playing: false, pos: 0, at: Date.now(), volume: null, device: null };
 const S = {
-  mode: 'standby',         // standby, boot, command, song, pick, confirm
+  mode: 'standby',         // standby, boot, command, song, artist, pick, confirm
   busy: false,             // the machine is writing; keys are not taken
   intent: 'play', pick: null, confirm: null,
   toldDemo: false, armed: false,
@@ -284,7 +284,7 @@ async function bootSequence() {
 
 /* ═════════ Taking a line ═════════ */
 function openPrompt() {
-  const prompt = S.mode === 'song' ? 'SONG> ' : S.mode === 'pick' ? 'NUMBER> ' : S.mode === 'confirm' ? 'YES OR NO> ' : '> ';
+  const prompt = S.mode === 'song' ? 'SONG> ' : S.mode === 'artist' ? 'ARTIST> ' : S.mode === 'pick' ? 'NUMBER> ' : S.mode === 'confirm' ? 'YES OR NO> ' : '> ';
   T.input = { prompt, text: '' };
   S.hIndex = S.history.length;
   resetBlink();
@@ -307,7 +307,7 @@ async function turn(fn) {
 function submit() {
   const prompt = T.input.prompt;
   let raw = T.input.text.trim().replace(/ +/g, ' ');
-  if (S.mode === 'pick' && raw === '' && S.pick && S.pick.sel >= 0) raw = String(S.pick.sel + 1);
+  if (S.mode === 'pick' && raw === '' && S.pick && S.pick.sel >= 0) raw = String(S.pick.start + S.pick.sel + 1);
   if (S.mode === 'command' && raw && S.history[S.history.length - 1] !== raw) {
     S.history.push(raw);
     if (S.history.length > 30) S.history.shift();
@@ -324,6 +324,11 @@ async function handle(raw) {
     S.mode = 'command';
     if (!raw) { await say('CANCELLED.'); return; }
     return findSong(raw, S.intent);
+  }
+  if (S.mode === 'artist') {
+    S.mode = 'command';
+    if (!raw) { await say('CANCELLED.'); return; }
+    return findAlbums(raw);
   }
   if (S.mode === 'pick') return pick(raw);
   if (S.mode === 'confirm') {
@@ -348,6 +353,16 @@ async function handle(raw) {
       if (cmd.rest) return findSong(cmd.rest, intent);
       S.mode = 'song'; S.intent = intent;
       await say(intent === 'queue' ? 'WHICH SONG SHALL I LINE UP?' : 'WHICH SONG?');
+      return;
+    }
+    case 'ALBUMS': {
+      if (!Music.linked()) return unlinked();
+      if (cmd.polite) await say('SINCE YOU ASKED NICELY.', { a: DIM });
+      /* OPEN ALBUMS, ALBUMS BY QUEEN and ALBUMS QUEEN all come to the same thing. */
+      const who = cmd.rest.replace(/^ALBUMS?( |$)/, '').replace(/^(BY|FOR|OF|FROM)( |$)/, '').trim();
+      if (who) return findAlbums(who);
+      S.mode = 'artist';
+      await say('WHICH ARTIST?');
       return;
     }
     case 'PAUSE': {
@@ -482,14 +497,14 @@ async function table(title, rows) {
 }
 
 async function help() {
-  if (T.rows < 10) {
+  if (T.rows < 11) {
     await say('COMMANDS', { a: DIM });
-    await say(' PLAY  QUEUE  PAUSE  RESUME', { cps: 150, gap: 30 });
-    await say(' SKIP  VOLUME  STATUS', { cps: 150, gap: 30 });
+    await say(' PLAY  ALBUMS  QUEUE  PAUSE', { cps: 150, gap: 30 });
+    await say(' RESUME  SKIP  VOLUME  STATUS', { cps: 150, gap: 30 });
     return;
   }
   await table('COMMANDS', [
-    ['PLAY', 'FIND AND PLAY A SONG'], ['QUEUE', 'PLAY A SONG NEXT'], ['PAUSE', 'HOLD THE MUSIC'], ['RESUME', 'CARRY ON'],
+    ['PLAY', 'FIND AND PLAY A SONG'], ['ALBUMS', "LIST AN ARTIST'S ALBUMS"], ['QUEUE', 'PLAY A SONG NEXT'], ['PAUSE', 'HOLD THE MUSIC'], ['RESUME', 'CARRY ON'],
     ['SKIP', 'GO TO THE NEXT SONG'], ['VOLUME', 'SET LOUDNESS, 0 TO 9'], ['STATUS', 'SHOW WHAT IS PLAYING'],
   ]);
   await say('FOR MORE, TYPE HELP 2.', { a: DIM });
@@ -511,20 +526,44 @@ async function helpMore() {
 
 function clip(s, n) { s = norm(s); return s.length <= n ? s.padEnd(n) : s.slice(0, Math.max(0, n - 2)) + '..'; }
 
-/* Print a numbered list and wait for a choice: a number, or the arrow keys and ENTER. */
-async function offer(items, toRow, hint, onPick) {
-  const room = Math.max(2, T.rows - 2);
-  if (items.length > room) items = items.slice(0, room);
+/* The number at the start of a row in a list: two places wide once the list passes nine. */
+const numberCell = (i, total) => [' ' + String(i + 1).padStart(total > 9 ? 2 : 1) + ' ', INV];
+
+/* Print a numbered list and wait for a choice: a number, or the arrow keys and ENTER.
+   A list too long for the screen is shown a page at a time, under `heading` if there is one:
+   MORE turns the page, BACK turns it back, and the numbers run on from page to page.
+   toRow(item, index) and onPick(item, index) are given the place in the whole list.
+   heading(room) returns the heading's parts, given how many columns it may fill. */
+async function offer(items, toRow, hint, onPick, heading = null) {
+  S.mode = 'pick';
+  S.pick = { all: items, per: Math.max(2, T.rows - (heading ? 3 : 2)), toRow, hint, onPick, heading, start: 0, items: [], rows: [], sel: -1 };
+  await page(0);
+}
+
+async function page(start) {
+  const pk = S.pick;
+  settleRows(pk);
+  const end = Math.min(pk.all.length, start + pk.per), paged = pk.all.length > pk.per;
+  const range = paged ? '  ' + (start + 1) + '-' + end + ' OF ' + pk.all.length : '';
+  if (pk.heading) await say([...pk.heading(T.cols - range.length), [range, DIM]]);
   const rows = [];
-  for (let i = 0; i < items.length; i++) {
-    const line = await say(toRow(items[i], i), { cps: 170, gap: 30 });
+  for (let i = start; i < end; i++) {
+    const line = await say(pk.toRow(pk.all[i], i), { cps: 170, gap: 30 });
     while (line.length < T.cols) line.push({ c: ' ', a: N });      // so a highlight bar spans the row
     for (const cell of line) cell.base = cell.a;
     rows.push(line);
   }
-  await say(hint, { a: DIM });
-  S.mode = 'pick';
-  S.pick = { items, rows, sel: -1, onPick };
+  await say(!paged ? pk.hint : end < pk.all.length ? 'TYPE A NUMBER. MORE SHOWS MORE.' : 'TYPE A NUMBER. BACK GOES BACK.', { a: DIM });
+  pk.start = start; pk.items = pk.all.slice(start, end); pk.rows = rows; pk.sel = -1;
+}
+
+/* Rows that are no longer being chosen from go back to how they were printed. */
+function settleRows(pk) {
+  for (const row of pk.rows) {
+    for (const cell of row) cell.a = cell.base;
+    while (row.length && row[row.length - 1].c === ' ') row.pop();
+  }
+  pk.rows = [];
 }
 
 function highlight(index) {
@@ -538,10 +577,7 @@ function highlight(index) {
 function leavePick() {
   const pk = S.pick;
   if (!pk) return;
-  for (const row of pk.rows) {
-    for (const cell of row) cell.a = cell.base;
-    while (row.length && row[row.length - 1].c === ' ') row.pop();
-  }
+  settleRows(pk);
   S.pick = null;
   touch();
 }
@@ -554,24 +590,34 @@ async function pick(raw) {
     await say('CANCELLED.');
     return;
   }
+  const total = pk.all.length, paged = total > pk.per;
+  if (paged && (raw === 'MORE' || raw === 'M' || raw === 'NEXT')) {
+    if (pk.start + pk.per >= total) { await say('THAT IS ALL OF THEM.', { a: DIM }); return; }
+    return page(pk.start + pk.per);
+  }
+  if (paged && (raw === 'BACK' || raw === 'B')) {
+    if (pk.start === 0) { await say('THAT IS THE FIRST PAGE.', { a: DIM }); return; }
+    return page(Math.max(0, pk.start - pk.per));
+  }
   const n = parseInt(raw, 10);
-  if (String(n) !== raw || n < 1 || n > pk.items.length) {
+  if (String(n) !== raw || n < 1 || n > total) {
     Sound.error();
-    await say('TYPE A NUMBER FROM 1 TO ' + pk.items.length + '.', { a: ALERT });
-    await say('TYPE 0 TO CANCEL.', { a: DIM });
+    await say('TYPE A NUMBER FROM 1 TO ' + total + '.', { a: ALERT });
+    await say(paged ? 'TYPE MORE FOR MORE, OR 0 TO CANCEL.' : 'TYPE 0 TO CANCEL.', { a: DIM });
     return;                              // still choosing
   }
   leavePick(); S.mode = 'command';
-  await pk.onPick(pk.items[n - 1]);
+  await pk.onPick(pk.all[n - 1], n - 1);
 }
 
-async function findSong(q, intent) {
+/* Ask the archive something, printing dots for as long as it takes. Answers { ok, v } or { ok, e }. */
+async function seek(asking) {
   const line = addLine(cells('SEARCHING ARCHIVE '));
   logLine('SEARCHING ARCHIVE');
   touch();
   Sound.seek(1.1);
   let settled = false;
-  const pending = Music.search(q).then((v) => ({ ok: true, v }), (e) => ({ ok: false, e })).finally(() => { settled = true; });
+  const pending = asking.then((v) => ({ ok: true, v }), (e) => ({ ok: false, e })).finally(() => { settled = true; });
   /* Nine dots at least; more while the archive is still thinking. */
   for (let i = 0; i < 9 || (!settled && line.length < T.cols - 1); i++) {
     line.push({ c: '.', a: DIM });
@@ -579,7 +625,11 @@ async function findSong(q, intent) {
     await sleep(isReduced() ? 20 : 120);
   }
   Sound.feed();
-  const res = await pending;
+  return pending;
+}
+
+async function findSong(q, intent) {
+  const res = await seek(Music.search(q));
   if (!res.ok) { await fault(res.e); return; }
   const found = res.v;
   if (!found.length) {
@@ -594,10 +644,74 @@ async function findSong(q, intent) {
   const aw = Math.max(8, Math.min(16, Math.floor(T.cols * 0.3))), tw = T.cols - 6 - aw;
   await offer(
     found,
-    (t, i) => [[' ' + (i + 1) + ' ', INV], [' ' + clip(t.title, tw) + '  ', N], [clip(t.artist, aw).trimEnd(), DIM]],
+    (t, i) => [numberCell(i, found.length), [' ' + clip(t.title, tw) + '  ', N], [clip(t.artist, aw).trimEnd(), DIM]],
     'TYPE THE NUMBER OF YOUR SONG.',
     (t) => commit(t, intent),
   );
+}
+
+/* ALBUMS: find an artist, list their albums, open the one chosen, and play from the song chosen. */
+async function findAlbums(q) {
+  const res = await seek(Music.albums(q));
+  if (!res.ok) { await fault(res.e); return; }
+  const { artist, albums } = res.v;
+  if (!artist) {
+    Sound.error();
+    await say('NO ARTIST FOUND FOR ' + q + '.', { a: ALERT });
+    await say(Music.kind === 'demo' ? 'THE DEMO UNIT KNOWS QUEEN AND A FEW MORE.' : 'CHECK THE SPELLING AND TRY AGAIN.');
+    return;
+  }
+  if (!albums.length) {
+    Sound.error();
+    await say('NO ALBUMS FOUND FOR ' + artist + '.', { a: ALERT });
+    return;
+  }
+  if (albums.length === 1) {
+    await say([['ONE ALBUM BY ', DIM], [artist, N]]);
+    return openAlbum(albums[0]);
+  }
+  const tw = Math.max(8, T.cols - (albums.length > 9 ? 4 : 3) - 7);
+  await offer(
+    albums,
+    (a, i) => [numberCell(i, albums.length), [' ' + clip(a.title, tw) + '  ', N], [a.year, DIM]],
+    'TYPE THE NUMBER OF AN ALBUM.',
+    (a) => openAlbum(a),
+    (room) => [['ALBUMS BY ', DIM], [clip(artist, Math.max(6, room - 10)).trimEnd(), N]],
+  );
+}
+
+async function openAlbum(album) {
+  const res = await attempt(() => Music.albumTracks(album));
+  if (!res.ok) return;
+  const tracks = res.value;
+  if (!tracks.length) {
+    Sound.error();
+    await say([[album.title, N]]);
+    await say(tracks.hidden ? 'THAT ONE IS FOR GROWN-UPS ONLY.' : 'NO SONGS FOUND ON IT.', { a: ALERT });
+    return;
+  }
+  if (tracks.length === 1) return playRun(tracks, 0, album);
+  const tw = Math.max(8, T.cols - (tracks.length > 9 ? 4 : 3) - 8);
+  await offer(
+    tracks,
+    (t, i) => [numberCell(i, tracks.length), [' ' + clip(t.title, tw) + '  ', N], [clock(t.dur), DIM]],
+    'TYPE A NUMBER TO PLAY FROM THERE.',
+    (t, i) => playRun(tracks, i, album),
+    (room) => [[clip(album.title, Math.max(6, room)).trimEnd(), N]],
+  );
+}
+
+/* Play an album from one of its songs through to its end. */
+async function playRun(tracks, from, album) {
+  const run = tracks.slice(from);
+  await say([['LOADING ', DIM], [from === 0 ? album.title : run[0].title, N]]);
+  if (!(await attempt(() => Music.playList(run))).ok) return;
+  P.track = run[0]; P.playing = true; P.pos = 0; P.at = Date.now();
+  changed(); sync();
+  Sound.okTone();
+  await say('PLAYBACK STARTED.');
+  if (run.length > 1) await say(run.length === 2 ? '1 MORE SONG TO FOLLOW.' : (run.length - 1) + ' MORE SONGS TO FOLLOW.', { a: DIM });
+  if (Music.kind === 'demo' && !S.toldDemo) { S.toldDemo = true; await say('DEMO UNIT. NO MUSIC IS SENT.', { a: DIM }); }
 }
 
 async function commit(track, intent) {
@@ -669,7 +783,7 @@ async function speaker() {
   await say('SPEAKERS', { a: DIM });
   await offer(
     list,
-    (d, i) => [[' ' + (i + 1) + ' ', INV], [' ' + clip(d.name, Math.max(8, T.cols - 16)) + ' ', N], [d.chosen ? 'CHOSEN' : d.active ? 'PLAYING' : '', DIM]],
+    (d, i) => [numberCell(i, list.length), [' ' + clip(d.name, Math.max(8, T.cols - 16)) + ' ', N], [d.chosen ? 'CHOSEN' : d.active ? 'PLAYING' : '', DIM]],
     'TYPE THE NUMBER OF THE SPEAKER.',
     async (d) => {
       if (!(await attempt(() => Music.useSpeaker(d))).ok) return;

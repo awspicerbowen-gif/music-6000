@@ -95,6 +95,7 @@ triple-click the top button once the terminal is open. Leave keyboards enabled i
 | Type | To |
 |------|----|
 | `PLAY` | Find a song and play it now. `PLAY YELLOW SUBMARINE` skips the question. |
+| `ALBUMS` | List an artist's albums, open one to see its songs, and play it from the song chosen. `ALBUMS QUEEN` skips the question. |
 | `QUEUE` | Play a song after the current one. |
 | `PAUSE`, `RESUME` | Hold the music, carry on. |
 | `SKIP` | Go to the next song. |
@@ -117,7 +118,34 @@ For grown-ups (`HELP 2`):
 
 Keys: **Enter** sends the line. **Backspace** rubs out. **Esc** clears the line. **Up** and **Down**
 bring back earlier commands, and move through a list when one is on screen (then **Enter** chooses).
-When a list is showing, typing `0` cancels.
+When a list is showing, typing `0` cancels. A list too long for the screen comes a page at a time:
+`MORE` turns the page and `BACK` turns it back.
+
+Albums go like this:
+
+```
+> ALBUMS
+WHICH ARTIST?
+ARTIST> QUEEN
+SEARCHING ARCHIVE .........
+ALBUMS BY QUEEN  1-11 OF 23
+  1  GREATEST HITS                   1981
+  2  JAZZ                            1978
+ ...
+TYPE A NUMBER. MORE SHOWS MORE.
+NUMBER> 2
+JAZZ  1-11 OF 13
+  1  MUSTAPHA                       03:01
+  2  FAT BOTTOMED GIRLS             04:16
+ ...
+NUMBER> 1
+LOADING JAZZ
+PLAYBACK STARTED.
+12 MORE SONGS TO FOLLOW.
+```
+
+`ARTIST`, `OPEN ALBUMS` and `ALBUMS BY QUEEN` mean the same. Choosing a later song plays the album from
+there to its end.
 
 It is forgiving: `PLYA` gets "DID YOU MEAN PLAY?", and saying `PLEASE` is noticed.
 
@@ -130,7 +158,7 @@ when idle whether the terminal is `READY`, `NOT LINKED` or a `DEMO`, the volume,
 |---------|---------|--------------|
 | `clientId` | empty | Your Spotify Client ID. Empty runs a demo unit with 30 pretend songs and no music. |
 | `market` | `'GB'` | Your country, two letters. Spotify uses it to leave out songs that cannot be played there. |
-| `blockExplicit` | `true` | Leaves out songs Spotify marks as explicit. Spotify's marking is not perfect. |
+| `blockExplicit` | `true` | Leaves out songs Spotify marks as explicit, from search results and from albums. Spotify's marking is not perfect. |
 | `maxVolume` | `9` | The loudest `VOLUME` will go. It cannot stop someone turning the speaker's own knob. |
 | `keyClicks` | `true` | Key sounds as you type. |
 | `soundPack` | `'sounds/pack.json'` | Where the recorded sounds are. Empty has every sound synthesised instead. |
@@ -181,6 +209,10 @@ server and no secret anywhere in this project.
   you are listening somewhere else on the same account, your music stops. A Family plan with an
   account of their own avoids this; add that account under User Management and `LINK` with it.
 - **The login lasts six months.** After that Spotify asks for it again: type `LINK`.
+- **Albums are found by the artist's name.** The terminal takes the artist whose name is exactly
+  what was typed, or failing that Spotify's first match, and says whose albums it is showing. It
+  lists albums and compilations, newest first, fifty at most, and the first fifty songs of an album.
+  An artist with no albums has their singles listed instead.
 - **What plays after the song they chose** depends on your Spotify settings. With Autoplay on,
   Spotify carries on with similar songs; with it off, the music stops.
 - **Some speakers set their own volume.** The iPad's own Spotify app is one. `VOLUME` says so.

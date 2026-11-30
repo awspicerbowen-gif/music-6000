@@ -8,6 +8,7 @@ export const ALIAS = {
   VOL: 'VOLUME', WHAT: 'STATUS', NOW: 'STATUS', CLS: 'CLEAR', DIAG: 'TEST', HI: 'HELLO', GOODNIGHT: 'SLEEP',
   THANKS: 'THANK', SPEAKERS: 'SPEAKER', DEVICE: 'SPEAKER', DEVICES: 'SPEAKER', LOGIN: 'LINK', CONNECT: 'LINK',
   LOGOUT: 'UNLINK', DISCONNECT: 'UNLINK', SAVER: 'LOGO', SCREENSAVER: 'LOGO',
+  ALBUM: 'ALBUMS', ARTIST: 'ALBUMS', ARTISTS: 'ALBUMS', OPEN: 'ALBUMS', BROWSE: 'ALBUMS',
 };
 
 /* Whole lines that mean a command. */
@@ -16,7 +17,7 @@ export const PHRASE = {
 };
 
 /* Commands worth suggesting when a word is nearly right. */
-export const KNOWN = ['HELP', 'PLAY', 'QUEUE', 'PAUSE', 'RESUME', 'SKIP', 'VOLUME', 'STATUS', 'SPEAKER', 'SOUND', 'VOICE', 'CLEAR', 'LINK'];
+export const KNOWN = ['HELP', 'PLAY', 'ALBUMS', 'QUEUE', 'PAUSE', 'RESUME', 'SKIP', 'VOLUME', 'STATUS', 'SPEAKER', 'SOUND', 'VOICE', 'CLEAR', 'LINK'];
 
 const letters = (w) => [...w].sort().join('');
 

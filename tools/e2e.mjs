@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { launch, sleep, root, here } from './chrome.mjs';
 import { serveProject } from './serve.mjs';
-import { createMock } from './mock-spotify.mjs';
+import { createMock, CATALOGUE } from './mock-spotify.mjs';
 import { buildDemoPage } from './build-demo-page.mjs';
 
 const shots = path.join(here, 'shots');
@@ -178,6 +178,116 @@ const scenarios = {
     await says('ARCHIVE NOT LINKED.');
     const strangers = [...new Set(page.requests)].filter((u) => !u.startsWith(appUrl) && !u.startsWith(`http://127.0.0.1:${mockPort}/`));
     check(strangers.length === 0, 'through all of that the page contacted nobody but itself and Spotify', strangers.join('\n'));
+  },
+
+  /* Albums: an artist's records a page at a time, the songs on one, and playing from a song. */
+  async albums() {
+    config = { clientId: 'test-client-id', authBase: `http://127.0.0.1:${mockPort}`, apiBase: `http://127.0.0.1:${mockPort}/v1`, sleepAfterMinutes: 0 };
+    /* A short, wide screen, so that fourteen songs do not fit on it and the lists have to turn pages. */
+    await page.view(1180, 600, 2, 'dark');
+    await page.goto(appUrl);
+    await dormant();
+    if (!(await page.js('__dbg.Music.linked()'))) {
+      await page.key('x');
+      await ready();
+      await page.type('link');
+      await page.key('Enter');
+      await waitFor(() => page.js('location.search === "" && document.readyState === "complete" && !!window.__dbg && __dbg.S.mode === "standby" && __dbg.Music.linked()'), 'the return from the login');
+    }
+    await page.key('x');
+    await ready();
+    await line('speaker');
+    await line('1');
+    await says('MUSIC WILL PLAY ON KITCHEN ECHO');
+    /* Only what the stand-in is asked from here on counts. */
+    const mark = mock.st.log.length;
+    const since = (method, route) => mock.st.log.slice(mark).filter((r) => r.method === method && r.path === route);
+    const rows = await page.js('__dbg.T.rows'), per = Math.max(2, rows - 3);
+    check(per >= 4 && per < 14, 'the lists are longer than the screen, so they will need pages', rows + ' rows');
+
+    await line('albums');
+    await says('WHICH ARTIST?');
+    check(await page.js('__dbg.T.input.prompt') === 'ARTIST> ', 'ALBUMS asks which artist');
+    await line('beatles');
+    await says(`ALBUMS BY THE BEATLES  1-${per} OF 15`, 'the albums are listed under the artist, a page at a time');
+    let t = await transcript();
+    check(/ 1 +1 +2000/.test(t) && / 2 +PAST MASTERS +1988/.test(t) && / 3 +LET IT BE +1970/.test(t), 'newest first, each with its year', t);
+    check((t.match(/ABBEY ROAD/g) || []).length === 1, 'an album in two editions is listed once', t);
+    await says('TYPE A NUMBER. MORE SHOWS MORE.');
+    const artistSearch = since('GET', '/v1/search')[0];
+    check(artistSearch && artistSearch.query.type === 'artist' && Number(artistSearch.query.limit) <= 10, 'it searches for an artist', JSON.stringify(artistSearch && artistSearch.query));
+    const asked = since('GET', '/v1/artists/beatles/albums');
+    check(asked.length === 2 && asked.every((r) => r.query.limit === '10' && r.query.include_groups === 'album,compilation') && asked[0].query.offset === '0' && asked[1].query.offset === '10',
+      'and asks for the albums ten at a time', JSON.stringify(asked.map((r) => r.query)));
+    await page.shot(path.join(shots, 'albums-1-list.png'));
+    await line('more');
+    await says(`ALBUMS BY THE BEATLES  ${per + 1}-15 OF 15`, 'MORE turns the page');
+    await says('PLEASE PLEASE ME');
+    await says('TYPE A NUMBER. BACK GOES BACK.');
+    await line('more');
+    await says('THAT IS ALL OF THEM.');
+    await line('back');
+    check((await transcript()).split(`ALBUMS BY THE BEATLES  1-${per} OF 15`).length === 3, 'BACK turns it back');
+    await line('99');
+    await says('TYPE A NUMBER FROM 1 TO 15.', 'a number that is not in the list is refused');
+
+    const revolver = CATALOGUE.ALBUMS.find((a) => a.id === 'revolver').tracks;
+    await line('9');
+    await says(`REVOLVER  1-${per} OF 14`, 'choosing an album lists its songs');
+    t = await transcript();
+    check(/ 1 +TAXMAN +02:30/.test(t) && / 6 +YELLOW SUBMARINE +02:38/.test(t), 'in order, each with its length', t);
+    const songs = since('GET', '/v1/albums/revolver/tracks');
+    check(songs.length === 1 && songs[0].query.limit === '50', 'the songs are asked for in one go', JSON.stringify(songs.map((r) => r.query)));
+    await line('more');
+    await says(`REVOLVER  ${per + 1}-14 OF 14`);
+    await page.key('ArrowDown');
+    await sleep(350);
+    await page.shot(path.join(shots, 'albums-2-songs-highlight.png'));
+    await page.key('Enter');
+    await ready();
+    await says(`NUMBER> ${per + 1}`, 'an arrow choice on a later page is echoed as its number in the whole list');
+    await says('LOADING ' + revolver[per].name.toUpperCase(), 'and the album plays from that song');
+    await says('PLAYBACK STARTED.');
+    const left = revolver.length - per - 1;
+    await says(left === 1 ? '1 MORE SONG TO FOLLOW.' : left + ' MORE SONGS TO FOLLOW.');
+    const run = since('PUT', '/v1/me/player/play').pop();
+    check(run && run.query.device_id === 'kitchen' && JSON.stringify(run.body.uris) === JSON.stringify(revolver.slice(per).map((x) => 'spotify:track:' + x.id)),
+      'the rest of the album is sent as one list to the chosen speaker', JSON.stringify(run));
+    await sleep(1300);
+    check((await statusBar()).includes(revolver[per].name.toUpperCase()), 'the status bar shows the song', await statusBar());
+
+    await line('clear');
+    await line('albums somebody');
+    t = await transcript();
+    check(t.includes('ONE ALBUM BY SOMEBODY') && !t.includes('SOMEBODY ELSE'), 'the artist named exactly is the one used, not the first answer', t);
+    check(/ 1 +MORNING AFTER/.test(t) && / 2 +SECOND MORNING/.test(t) && !/YELLOW FEVER/.test(t), 'a song with explicit lyrics is left off the album', t);
+    await line('1');
+    await says('LOADING LATE NIGHTS');
+    await says('1 MORE SONG TO FOLLOW.');
+    const clean = since('PUT', '/v1/me/player/play').pop();
+    check(clean && JSON.stringify(clean.body.uris) === '["spotify:track:morning","spotify:track:morning2"]', 'and is not sent to play', JSON.stringify(clean && clean.body));
+    const before = since('PUT', '/v1/me/player/play').length;
+    await line('open albums by somebody else');
+    await says('GROWN FOLKS');
+    await says('THAT ONE IS FOR GROWN-UPS ONLY.', 'an album of nothing but explicit songs is refused');
+    check(since('PUT', '/v1/me/player/play').length === before, 'and nothing is sent to play');
+    await line('albums newcomer');
+    await says('ONE ALBUM BY NEWCOMER');
+    await says('LOADING FIRST SONG', 'an artist with only singles has those listed, and a single plays straight away');
+    check(since('GET', '/v1/artists/newcomer/albums').map((r) => r.query.include_groups).join(' / ') === 'album,compilation / single', 'singles are asked for only when there are no albums');
+    await line('albums silent');
+    await says('NO ALBUMS FOUND FOR SILENT PARTNER.');
+    await line('artist zzzz');
+    await says('NO ARTIST FOUND FOR ZZZZ.');
+    await says('CHECK THE SPELLING AND TRY AGAIN.');
+    await line('albms');
+    await says('DID YOU MEAN ALBUMS?');
+    const strangers = [...new Set(page.requests)].filter((u) => !u.startsWith(appUrl) && !u.startsWith(`http://127.0.0.1:${mockPort}/`));
+    check(strangers.length === 0, 'through all of that the page contacted nobody but itself and Spotify', strangers.join('\n'));
+    /* Leave the terminal as this found it: unlinked, for whichever check comes next. */
+    await line('unlink');
+    await line('yes');
+    await says('LINK REMOVED.');
   },
 
   /* The page's own defences, tried from the inside. */
@@ -361,6 +471,7 @@ const scenarios = {
     check(grid[0] >= 38 && grid[0] <= 42 && grid[1] >= 13, 'full-screen tube gives about 40 columns and plenty of rows', grid.join(' x '));
     await line('help');
     await says(' PLAY     FIND AND PLAY A SONG');
+    await says(" ALBUMS   LIST AN ARTIST'S ALBUMS");
     await page.shot(path.join(shots, 'demo-1-help-dark.png'));
     await line('play queen');
     await page.key('ArrowDown');
@@ -377,6 +488,29 @@ const scenarios = {
     await says('NUMBER 1 IN LINE.');
     await line('status');
     await says('NEXT IN LINE: ROCKET MAN');
+    /* Albums in the demo archive: an artist's records, then the songs on one. */
+    await line('clear');
+    await line('albums');
+    check(await page.js('__dbg.T.input.prompt') === 'ARTIST> ', 'ALBUMS asks which artist');
+    await line('beatles');
+    let seen = await transcript();
+    check(seen.includes('ALBUMS BY THE BEATLES') && / 1 +ABBEY ROAD +1969/.test(seen) && / 2 +REVOLVER +1966/.test(seen), 'the demo unit lists an artist’s albums', seen);
+    await sleep(300);
+    await page.shot(path.join(shots, 'demo-3-albums-dark.png'));
+    await line('1');
+    seen = await transcript();
+    check(/ 1 +HERE COMES THE SUN +03:05/.test(seen) && / 2 +OCTOPUS'S GARDEN +02:51/.test(seen), 'and the songs on the one chosen', seen);
+    await sleep(300);
+    await page.shot(path.join(shots, 'demo-4-album-songs-dark.png'));
+    await line('2');
+    await says("LOADING OCTOPUS'S GARDEN", 'choosing a song plays the album from there');
+    check((await statusBar()).includes("OCTOPUS'S GARDEN"), 'and the status bar shows it', await statusBar());
+    await line('albums queen');
+    await line('3');
+    await says('LOADING A NIGHT AT THE OPERA', 'an album of one song plays without asking which');
+    await line('open albums by nobody');
+    await says('NO ARTIST FOUND FOR NOBODY.');
+    await says('THE DEMO UNIT KNOWS QUEEN AND A FEW MORE.');
     await line('sound off');
     check(await lamp('snd') === 'off' && (await statusBar()).includes('MUTE'), 'SOUND OFF shows MUTE in the status bar', await statusBar());
     await line('sound on');
@@ -467,6 +601,14 @@ const scenarios = {
     const size = await page.js('[document.documentElement.scrollWidth, innerWidth, document.documentElement.scrollHeight, innerHeight]');
     check(size[0] <= size[1] && size[2] <= size[3], 'nothing spills past a phone-sized screen', size.join(' '));
     await page.shot(path.join(shots, 'small-1-phone.png'), { scale: 2 / 3 });
+    await line('1');
+    await line('albums beatles');
+    await line('1');
+    const seen = await transcript();
+    check(/ 1 +ABBEY ROAD/.test(seen) && / 2 +OCTOPUS'S GARDEN/.test(seen), 'albums and their songs are listed on a phone-sized screen', seen);
+    const after = await page.js('[document.documentElement.scrollWidth, innerWidth, document.documentElement.scrollHeight, innerHeight]');
+    check(after[0] <= after[1] && after[2] <= after[3], 'and still nothing spills', after.join(' '));
+    await page.shot(path.join(shots, 'small-2-phone-album.png'), { scale: 2 / 3 });
   },
 };
 

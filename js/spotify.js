@@ -6,9 +6,12 @@
 
    Calls used, all on https://api.spotify.com/v1:
      GET  /search?q&type=track&limit         find songs (limit is capped at 10 for personal apps)
+     GET  /search?q&type=artist&limit        find an artist by name
+     GET  /artists/{id}/albums                that artist's albums, ten at a time (include_groups, limit, offset)
+     GET  /albums/{id}/tracks?limit           the songs on an album, fifty at most
      GET  /me/player                          what is playing, and where (204 when nothing is)
      GET  /me/player/devices                  speakers that can be controlled right now
-     PUT  /me/player/play?device_id           start a song (body {uris:[...]}) or resume (no body)
+     PUT  /me/player/play?device_id           start a song, or a run of songs (body {uris:[...]}), or resume (no body)
      PUT  /me/player/pause
      POST /me/player/next
      POST /me/player/queue?uri&device_id      play a song after the current one
@@ -158,7 +161,7 @@ export function createSpotify(opts) {
 
   /* ── Calls ── */
 
-  function fault(status, data, text) {
+  function fault(status, data, text, path = '') {
     const e = data && data.error && typeof data.error === 'object' ? data.error : {};
     const reason = String(e.reason || '').toUpperCase();
     const msg = String(e.message || text || '').toLowerCase().slice(0, 200);
@@ -169,7 +172,8 @@ export function createSpotify(opts) {
     if (reason === 'VOLUME_CONTROL_DISALLOW' || /volume/.test(msg)) return new MusicError('VOLUME_FIXED', msg);
     if (status === 403 && /not registered|developer dashboard/.test(msg)) return new MusicError('NOT_ALLOWED', msg);
     if (status === 403) return new MusicError('RESTRICTED', msg);
-    if (status === 404) return new MusicError('NO_SPEAKER', msg);
+    /* Not found: from the player that means no speaker; from the catalogue, that the thing asked for has gone. */
+    if (status === 404 && path.startsWith('/me/player')) return new MusicError('NO_SPEAKER', msg);
     return new MusicError('FAULT', status + ' ' + msg);
   }
 
@@ -194,7 +198,7 @@ export function createSpotify(opts) {
     let data = null;
     if (text) { try { data = JSON.parse(text); } catch (e) { data = null; } }
     if (res.ok) return data;
-    throw fault(res.status, data, text);
+    throw fault(res.status, data, text, path);
   }
 
   const toTrack = (t) => ({
@@ -220,6 +224,62 @@ export function createSpotify(opts) {
       out.push(t);
       if (out.length === 5) break;
     }
+    out.hidden = items.length - clean.length;
+    return out;
+  }
+
+  /* Only ever put into an address an id that looks like one of Spotify's own. */
+  const ID = /^[A-Za-z0-9]{1,64}$/;
+  /* A name as the terminal's keyboard would type it: no accents, no punctuation, no capitals. */
+  const fold = (s) => String(s).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+  /* One artist's albums, newest first, each name once. Spotify hands them out ten at a time;
+     this stops at fifty. */
+  async function albumsOf(artistId, groups) {
+    const out = [], seen = new Set();
+    for (let offset = 0; offset < 50; offset += 10) {
+      const query = { include_groups: groups, limit: '10', offset: String(offset) };
+      if (market) query.market = market;
+      const data = await api('GET', '/artists/' + artistId + '/albums', { query });
+      const items = data && Array.isArray(data.items) ? data.items : [];
+      for (const a of items) {
+        if (!a || typeof a.id !== 'string' || !ID.test(a.id) || !a.name) continue;
+        const key = fold(a.name) || String(a.name);     // a name that is all symbols is kept as it is
+        if (seen.has(key)) continue;                     // the same album in another edition
+        seen.add(key);
+        const date = typeof a.release_date === 'string' ? a.release_date : '';
+        out.push({ title: String(a.name), year: /^\d{4}/.test(date) ? date.slice(0, 4) : '', date, id: a.id, count: Number(a.total_tracks) || 0 });
+      }
+      if (!data || !data.next || items.length < 10) break;
+    }
+    return out.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  }
+
+  /* Find an artist by name and list their albums; with no albums to their name, their singles.
+     The artist is the one whose name is exactly what was typed, or else Spotify's first answer. */
+  async function albums(q) {
+    const query = { q, type: 'artist', limit: '5' };
+    if (market) query.market = market;
+    const data = await api('GET', '/search', { query });
+    const found = ((data && data.artists && data.artists.items) || []).filter((a) => a && typeof a.id === 'string' && ID.test(a.id) && a.name);
+    if (!found.length) return { artist: '', albums: [] };
+    const want = fold(q);
+    const artist = found.find((a) => fold(a.name) === want) || found[0];
+    let list = await albumsOf(artist.id, 'album,compilation');
+    if (!list.length) list = await albumsOf(artist.id, 'single');
+    return { artist: String(artist.name), albums: list };
+  }
+
+  /* The songs on an album, in order. `hidden` on the result counts songs left out for explicit lyrics. */
+  async function albumTracks(album) {
+    const id = album && album.id;
+    if (typeof id !== 'string' || !ID.test(id)) throw new MusicError('FAULT', 'not an album address');
+    const query = { limit: '50' };
+    if (market) query.market = market;
+    const data = await api('GET', '/albums/' + id + '/tracks', { query });
+    const items = ((data && data.items) || []).filter((t) => t && typeof t.uri === 'string' && PLAYABLE.test(t.uri) && t.is_playable !== false);
+    const clean = blockExplicit ? items.filter((t) => !t.explicit) : items;
+    const out = clean.map(toTrack);
     out.hidden = items.length - clean.length;
     return out;
   }
@@ -268,6 +328,14 @@ export function createSpotify(opts) {
     await api('PUT', '/me/player/play', { query: { device_id: d.id }, body: { uris: [uri] } });
     return d;
   }
+  /* Play a run of songs one after another: an album, or what is left of one. Fifty at most. */
+  async function playList(tracks) {
+    const uris = (Array.isArray(tracks) ? tracks : []).slice(0, 50).map(uriOf);
+    if (!uris.length) throw new MusicError('FAULT', 'nothing to play');
+    const d = await target();
+    await api('PUT', '/me/player/play', { query: { device_id: d.id }, body: { uris } });
+    return d;
+  }
   async function enqueue(track) {
     const uri = uriOf(track);
     const d = await target();
@@ -311,6 +379,6 @@ export function createSpotify(opts) {
     pollMs: 5000,
     linked: () => !!tokens,
     canLogin, loginUrl, finishLogin, unlink,
-    search, play, enqueue, pause, resume, next, volume, state, queue, speakers, useSpeaker,
+    search, albums, albumTracks, play, playList, enqueue, pause, resume, next, volume, state, queue, speakers, useSpeaker,
   };
 }

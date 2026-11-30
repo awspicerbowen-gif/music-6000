@@ -4,18 +4,27 @@
 import { norm } from './glyphs.js';
 import { lev, sleep } from './util.js';
 
+/* Thirty songs: title, artist, seconds, and the album each is on with its year. */
 const LIB = [
-  ['YELLOW SUBMARINE', 'THE BEATLES', 158], ['HERE COMES THE SUN', 'THE BEATLES', 185], ["OCTOPUS'S GARDEN", 'THE BEATLES', 171],
-  ['YELLOW', 'COLDPLAY', 266], ['A SKY FULL OF STARS', 'COLDPLAY', 268], ['SHAKE IT OFF', 'TAYLOR SWIFT', 219],
-  ['HAPPY', 'PHARRELL WILLIAMS', 233], ['LET IT GO', 'IDINA MENZEL', 224], ["HOW FAR I'LL GO", "AULI'I CRAVALHO", 163],
-  ["YOU'RE WELCOME", 'DWAYNE JOHNSON', 164], ["WE DON'T TALK ABOUT BRUNO", 'ENCANTO CAST', 216], ["CAN'T STOP THE FEELING!", 'JUSTIN TIMBERLAKE', 236],
-  ["DON'T STOP ME NOW", 'QUEEN', 209], ['WE WILL ROCK YOU', 'QUEEN', 122], ['BOHEMIAN RHAPSODY', 'QUEEN', 355],
-  ['SPACE ODDITY', 'DAVID BOWIE', 315], ['STARMAN', 'DAVID BOWIE', 254], ['ROCKET MAN', 'ELTON JOHN', 281],
-  ['MR. BLUE SKY', 'ELECTRIC LIGHT ORCHESTRA', 303], ['DANCING QUEEN', 'ABBA', 231], ['WALKING ON SUNSHINE', 'KATRINA AND THE WAVES', 238],
-  ['EYE OF THE TIGER', 'SURVIVOR', 244], ['GHOSTBUSTERS', 'RAY PARKER JR.', 245], ['THE IMPERIAL MARCH', 'JOHN WILLIAMS', 182],
-  ['BABY SHARK', 'PINKFONG', 136], ['EVERYTHING IS AWESOME', 'TEGAN AND SARA', 163], ['UPTOWN FUNK', 'MARK RONSON', 270],
-  ['ROAR', 'KATY PERRY', 223], ['BELIEVER', 'IMAGINE DRAGONS', 204], ['COUNTING STARS', 'ONEREPUBLIC', 257],
-].map(([title, artist, dur]) => ({ title, artist, dur }));
+  ['YELLOW SUBMARINE', 'THE BEATLES', 158, 'REVOLVER', 1966], ['HERE COMES THE SUN', 'THE BEATLES', 185, 'ABBEY ROAD', 1969],
+  ["OCTOPUS'S GARDEN", 'THE BEATLES', 171, 'ABBEY ROAD', 1969],
+  ['YELLOW', 'COLDPLAY', 266, 'PARACHUTES', 2000], ['A SKY FULL OF STARS', 'COLDPLAY', 268, 'GHOST STORIES', 2014],
+  ['SHAKE IT OFF', 'TAYLOR SWIFT', 219, '1989', 2014], ['HAPPY', 'PHARRELL WILLIAMS', 233, 'GIRL', 2014],
+  ['LET IT GO', 'IDINA MENZEL', 224, 'FROZEN', 2013], ["HOW FAR I'LL GO", "AULI'I CRAVALHO", 163, 'MOANA', 2016],
+  ["YOU'RE WELCOME", 'DWAYNE JOHNSON', 164, 'MOANA', 2016], ["WE DON'T TALK ABOUT BRUNO", 'ENCANTO CAST', 216, 'ENCANTO', 2021],
+  ["CAN'T STOP THE FEELING!", 'JUSTIN TIMBERLAKE', 236, 'TROLLS', 2016],
+  ["DON'T STOP ME NOW", 'QUEEN', 209, 'JAZZ', 1978], ['WE WILL ROCK YOU', 'QUEEN', 122, 'NEWS OF THE WORLD', 1977],
+  ['BOHEMIAN RHAPSODY', 'QUEEN', 355, 'A NIGHT AT THE OPERA', 1975],
+  ['SPACE ODDITY', 'DAVID BOWIE', 315, 'DAVID BOWIE', 1969],
+  ['STARMAN', 'DAVID BOWIE', 254, 'THE RISE AND FALL OF ZIGGY STARDUST AND THE SPIDERS FROM MARS', 1972],
+  ['ROCKET MAN', 'ELTON JOHN', 281, 'HONKY CHATEAU', 1972], ['MR. BLUE SKY', 'ELECTRIC LIGHT ORCHESTRA', 303, 'OUT OF THE BLUE', 1977],
+  ['DANCING QUEEN', 'ABBA', 231, 'ARRIVAL', 1976], ['WALKING ON SUNSHINE', 'KATRINA AND THE WAVES', 238, 'KATRINA AND THE WAVES', 1985],
+  ['EYE OF THE TIGER', 'SURVIVOR', 244, 'EYE OF THE TIGER', 1982], ['GHOSTBUSTERS', 'RAY PARKER JR.', 245, 'GHOSTBUSTERS', 1984],
+  ['THE IMPERIAL MARCH', 'JOHN WILLIAMS', 182, 'THE EMPIRE STRIKES BACK', 1980], ['BABY SHARK', 'PINKFONG', 136, 'BABY SHARK', 2016],
+  ['EVERYTHING IS AWESOME', 'TEGAN AND SARA', 163, 'THE LEGO MOVIE', 2014], ['UPTOWN FUNK', 'MARK RONSON', 270, 'UPTOWN SPECIAL', 2015],
+  ['ROAR', 'KATY PERRY', 223, 'PRISM', 2013], ['BELIEVER', 'IMAGINE DRAGONS', 204, 'EVOLVE', 2017],
+  ['COUNTING STARS', 'ONEREPUBLIC', 257, 'NATIVE', 2013],
+].map(([title, artist, dur, album, year]) => ({ title, artist, dur, album, year }));
 
 const words = (s) => norm(s).replace(/[^A-Z0-9 ]/g, '').split(' ').filter(Boolean);
 
@@ -42,6 +51,43 @@ export function score(q, track) {
 
 export function searchLibrary(q) {
   return LIB.map((t) => [score(q, t), t]).filter((x) => x[0] > 0).sort((a, b) => b[0] - a[0]).slice(0, 5).map((x) => x[1]);
+}
+
+/* The artist in the demo archive that a typed name most likely means, or '' if none fits.
+   Every word typed has to fit a word of the name. */
+export function findArtist(q) {
+  const want = words(q);
+  if (!want.length) return '';
+  let best = '', bestScore = 0;
+  for (const artist of new Set(LIB.map((t) => t.artist))) {
+    const have = words(artist);
+    let total = 0, hits = 0;
+    for (const w of want) {
+      let fit = 0;
+      for (const h of have) {
+        if (h === w) fit = Math.max(fit, 3);
+        else if (w.length >= 2 && h.startsWith(w)) fit = Math.max(fit, 2);
+        else if (w.length >= 4 && lev(w, h) <= 1) fit = Math.max(fit, 1.5);
+      }
+      if (fit) hits++;
+      total += fit;
+    }
+    if (hits < want.length) continue;
+    if (have.join(' ') === want.join(' ')) total += 6;
+    if (total > bestScore) { bestScore = total; best = artist; }
+  }
+  return best;
+}
+
+/* That artist's albums in the demo archive, newest first. */
+export function albumsBy(artist) {
+  const seen = new Map();
+  for (const t of LIB) {
+    if (t.artist !== artist) continue;
+    if (!seen.has(t.album)) seen.set(t.album, { title: t.album, year: String(t.year), date: String(t.year), id: t.artist + '|' + t.album, count: 0 });
+    seen.get(t.album).count++;
+  }
+  return [...seen.values()].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
 }
 
 export function createDemo({ now = () => Date.now() } = {}) {
@@ -73,7 +119,22 @@ export function createDemo({ now = () => Date.now() } = {}) {
       out.hidden = 0;
       return out;
     },
+    async albums(q) {
+      await sleep(180);
+      const artist = findArtist(q);
+      return { artist, albums: artist ? albumsBy(artist) : [] };
+    },
+    async albumTracks(album) {
+      const out = LIB.filter((t) => album && t.artist + '|' + t.album === album.id);
+      out.hidden = 0;
+      return out;
+    },
     async play(track) { st.track = track; st.pos = 0; st.at = now(); st.playing = true; return { name: st.speaker }; },
+    /* A run of songs: the first plays now and the rest wait in line behind it. */
+    async playList(tracks) {
+      st.track = tracks[0] || null; st.queue = tracks.slice(1); st.pos = 0; st.at = now(); st.playing = !!st.track;
+      return { name: st.speaker };
+    },
     async enqueue(track) { settle(); st.queue.push(track); return st.queue.length; },
     async pause() { settle(); st.playing = false; },
     async resume() { if (st.track) { st.at = now(); st.playing = true; } },

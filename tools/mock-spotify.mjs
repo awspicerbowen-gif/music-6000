@@ -17,6 +17,49 @@ const TRACKS = [
   { id: 'starman', name: 'Starman', artists: ['David Bowie'], ms: 254000, explicit: false },
 ];
 
+/* Artists, and the albums each has. "Somebody Else" is listed before "Somebody" on purpose: asking
+   for the second by name has to find it, not take the first answer. */
+const ARTISTS = [
+  { id: 'someelse', name: 'Somebody Else' }, { id: 'somebody', name: 'Somebody' }, { id: 'beatles', name: 'The Beatles' },
+  { id: 'newcomer', name: 'Newcomer' },             // singles only
+  { id: 'silent', name: 'Silent Partner' },         // nothing released at all
+];
+const pair = (id) => [{ id: id + 'a', name: 'Opening Song', ms: 181000 }, { id: id + 'b', name: 'Closing Song', ms: 203000 }];
+const REVOLVER = ['Taxman', 'Eleanor Rigby', "I'm Only Sleeping", 'Love You To', 'Here, There and Everywhere', 'Yellow Submarine', 'She Said She Said',
+  'Good Day Sunshine', 'And Your Bird Can Sing', 'For No One', 'Doctor Robert', 'I Want to Tell You', 'Got to Get You into My Life', 'Tomorrow Never Knows'];
+const ALBUMS = [
+  ...[['pleaseme', 'Please Please Me', '1963-03-22'], ['withthe', 'With the Beatles', '1963-11-22'], ['harddays', "A Hard Day's Night", '1964-07-10'],
+    ['forsale', 'Beatles for Sale', '1964-12-04'], ['help', 'Help!', '1965-08-06'], ['rubber', 'Rubber Soul', '1965-12-03'],
+    ['pepper', "Sgt. Pepper's Lonely Hearts Club Band", '1967-05-26'], ['mystery', 'Magical Mystery Tour', '1967-11-27'], ['white', 'The Beatles', '1968-11-22'],
+    ['yellowsub', 'Yellow Submarine', '1969-01-13'], ['abbey', 'Abbey Road', '1969-09-26'], ['abbey2', 'Abbey Road', '1969-09-26'],   // the same album in two editions
+    ['letitbe', 'Let It Be', '1970-05-08']].map(([id, name, date]) => ({ id, artist: 'beatles', name, date, group: 'album', tracks: pair(id) })),
+  { id: 'revolver', artist: 'beatles', name: 'Revolver', date: '1966-08-05', group: 'album',
+    tracks: REVOLVER.map((name, i) => (name === 'Yellow Submarine' ? { id: 'sub', name, ms: 158000 } : { id: 'rev' + (i + 1), name, ms: 150000 + i * 4000 })) },
+  { id: 'one', artist: 'beatles', name: '1', date: '2000-11-13', group: 'compilation', tracks: pair('one') },
+  { id: 'pastmasters', artist: 'beatles', name: 'Past Masters', date: '1988-03-07', group: 'compilation', tracks: pair('pastmasters') },
+  { id: 'latenights', artist: 'somebody', name: 'Late Nights', date: '2019-02-01', group: 'album',
+    tracks: [{ id: 'rude', name: 'Yellow Fever (Late Night Mix)', ms: 200000, explicit: true }, { id: 'morning', name: 'Morning After', ms: 190000 }, { id: 'morning2', name: 'Second Morning', ms: 175000 }] },
+  { id: 'grownfolks', artist: 'someelse', name: 'Grown Folks', date: '2021-06-18', group: 'album',
+    tracks: [{ id: 'grown', name: 'Grown Folks Business', ms: 210000, explicit: true }, { id: 'grown2', name: 'After Hours', ms: 220000, explicit: true }] },
+  { id: 'firstsong', artist: 'newcomer', name: 'First Song', date: '2026-05-01', group: 'single', tracks: [{ id: 'first1', name: 'First Song', ms: 170000 }] },
+];
+const artistName = (id) => ARTISTS.find((a) => a.id === id).name;
+/* Every song that can be played: the ones search knows, and everything on an album. */
+const PLAYABLE = [...TRACKS];
+for (const album of ALBUMS) {
+  for (const t of album.tracks) {
+    if (!PLAYABLE.some((x) => x.id === t.id)) PLAYABLE.push({ id: t.id, name: t.name, artists: [artistName(album.artist)], ms: t.ms, explicit: !!t.explicit });
+  }
+}
+/* For the checks, which need to know what the stand-in holds. */
+export const CATALOGUE = { ARTISTS, ALBUMS };
+const artistObject = (a) => ({ id: a.id, name: a.name, type: 'artist', uri: 'spotify:artist:' + a.id, href: 'https://api.spotify.com/v1/artists/' + a.id });
+const albumObject = (a) => ({
+  id: a.id, name: a.name, type: 'album', uri: 'spotify:album:' + a.id, href: 'https://api.spotify.com/v1/albums/' + a.id,
+  album_type: a.group, album_group: a.group, total_tracks: a.tracks.length, release_date: a.date, release_date_precision: 'day',
+  images: [], artists: [{ name: artistName(a.artist), type: 'artist' }],
+});
+
 const trackObject = (t) => ({
   id: t.id, name: t.name, type: 'track', uri: 'spotify:track:' + t.id, href: 'https://api.spotify.com/v1/tracks/' + t.id,
   duration_ms: t.ms, explicit: t.explicit, is_local: false, disc_number: 1, track_number: 1,
@@ -70,10 +113,40 @@ export function createMock({ clientId, redirectUris }) {
   function api(res, method, route, query, body) {
     if (method === 'GET' && route === '/search') {
       const limit = Number(query.limit || 5);
-      if (!query.q || query.type !== 'track' || !(limit >= 0 && limit <= 10)) return send(res, 400, { error: { status: 400, message: 'Invalid search' } });
+      if (!query.q || !['track', 'artist'].includes(query.type) || !(limit >= 0 && limit <= 10)) return send(res, 400, { error: { status: 400, message: 'Invalid search' } });
       const want = query.q.toLowerCase().split(/\s+/).filter(Boolean);
+      if (query.type === 'artist') {
+        const found = ARTISTS.filter((a) => want.every((w) => a.name.toLowerCase().includes(w))).slice(0, limit).map(artistObject);
+        return send(res, 200, { artists: { href: '', items: found, limit, offset: 0, total: found.length, next: null, previous: null } });
+      }
       const items = TRACKS.filter((t) => want.every((w) => (t.name + ' ' + t.artists.join(' ')).toLowerCase().includes(w))).slice(0, limit).map(trackObject);
       return send(res, 200, { tracks: { href: '', items, limit, offset: 0, total: items.length, next: null, previous: null } });
+    }
+    /* An artist's albums: ten at a time at most, as the reference says, in Spotify's order (albums, then
+       singles, then compilations; newest first within each). */
+    const ofArtist = /^\/artists\/([A-Za-z0-9]+)\/albums$/.exec(route);
+    if (method === 'GET' && ofArtist) {
+      const limit = Number(query.limit || 5), offset = Number(query.offset || 0);
+      if (!(limit >= 1 && limit <= 10) || !(offset >= 0)) return send(res, 400, { error: { status: 400, message: 'Invalid limit' } });
+      if (!ARTISTS.some((a) => a.id === ofArtist[1])) return send(res, 404, { error: { status: 404, message: 'Resource not found' } });
+      const order = ['album', 'single', 'compilation', 'appears_on'];
+      const groups = (query.include_groups || order.join(',')).split(',');
+      const all = ALBUMS.filter((a) => a.artist === ofArtist[1] && groups.includes(a.group))
+        .sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group) || (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+      const next = offset + limit < all.length ? `https://api.spotify.com/v1/artists/${ofArtist[1]}/albums?offset=${offset + limit}&limit=${limit}` : null;
+      return send(res, 200, { href: '', items: all.slice(offset, offset + limit).map(albumObject), limit, offset, total: all.length, next, previous: null });
+    }
+    const ofAlbum = /^\/albums\/([A-Za-z0-9]+)\/tracks$/.exec(route);
+    if (method === 'GET' && ofAlbum) {
+      const limit = Number(query.limit || 20);
+      if (!(limit >= 1 && limit <= 50)) return send(res, 400, { error: { status: 400, message: 'Invalid limit' } });
+      const album = ALBUMS.find((a) => a.id === ofAlbum[1]);
+      if (!album) return send(res, 404, { error: { status: 404, message: 'Resource not found' } });
+      const items = album.tracks.slice(0, limit).map((t, i) => ({
+        id: t.id, name: t.name, type: 'track', uri: 'spotify:track:' + t.id, duration_ms: t.ms, explicit: !!t.explicit,
+        is_local: false, disc_number: 1, track_number: i + 1, artists: [{ name: artistName(album.artist), type: 'artist' }],
+      }));
+      return send(res, 200, { href: '', items, limit, offset: 0, total: album.tracks.length, next: null, previous: null });
     }
     if (method === 'GET' && route === '/me/player/devices') return send(res, 200, { devices: st.devices.map(deviceObject) });
     if (method === 'GET' && route === '/me/player') {
@@ -96,9 +169,10 @@ export function createMock({ clientId, redirectUris }) {
     if (method === 'PUT' && route === '/me/player/play') {
       if (needActive()) return undefined;
       if (body && Array.isArray(body.uris) && body.uris.length) {
-        const t = TRACKS.find((x) => 'spotify:track:' + x.id === body.uris[0]);
-        if (!t) return send(res, 400, { error: { status: 400, message: 'Invalid track uri' } });
-        st.item = t; st.startedAt = Date.now(); st.playing = true;
+        /* A list plays in order: the first now, the rest after whatever is already in line. */
+        const list = body.uris.map((uri) => PLAYABLE.find((x) => 'spotify:track:' + x.id === uri));
+        if (list.some((t) => !t)) return send(res, 400, { error: { status: 400, message: 'Invalid track uri' } });
+        st.item = list[0]; st.queue.push(...list.slice(1)); st.startedAt = Date.now(); st.playing = true;
       } else if (st.item) { st.startedAt = Date.now() - st.heldAt; st.playing = true; }
       return send(res, 204);
     }
@@ -114,7 +188,7 @@ export function createMock({ clientId, redirectUris }) {
     }
     if (method === 'POST' && route === '/me/player/queue') {
       if (needActive()) return undefined;
-      const t = TRACKS.find((x) => 'spotify:track:' + x.id === query.uri);
+      const t = PLAYABLE.find((x) => 'spotify:track:' + x.id === query.uri);
       if (!t) return send(res, 400, { error: { status: 400, message: 'Invalid track uri' } });
       st.queue.push(t);
       return send(res, 204);
