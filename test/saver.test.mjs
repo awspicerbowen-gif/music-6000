@@ -110,7 +110,7 @@ test('full stops are set close to the letter before, so initials read as initial
   for (let r = 0; r < 7; r++) for (let c = 0; c < 5; c++) assert.equal(lit(r, 9 + c), dotsOf('E')[r][c], 'and the E is whole');
 });
 
-test('the whole picture fits the screen, wanders slowly, and holds still when asked', () => {
+test('the whole picture fits the screen, and holds still when asked', () => {
   for (const [w, h] of [[246, 167], [168, 300], [120, 77], [312, 140]]) {
     const saver = createSaver({ letters: 'LE', name: 'L.E. SPICER CORP' });
     for (const seconds of [0, 3.3, 11, 57, 400]) {
@@ -131,4 +131,39 @@ test('the whole picture fits the screen, wanders slowly, and holds still when as
   assert.equal(draw(turning, 1), draw(turning, 2));
   const calm = createSaver({ still: true });
   assert.equal(draw(calm, 1), draw(calm, 40));
+});
+
+test('it turns on the spot: nothing travels across the screen', () => {
+  const w = 246, h = 167;
+  const saver = createSaver({ letters: 'LE', name: 'L.E. SPICER CORP' });
+  /* The name is the lowest thing drawn at full brightness (the hint under it is dim), and at this
+     size it is fourteen rows of dots tall. Read back where it is and exactly which dots it lights. */
+  const look = (seconds) => {
+    const fb = grid(w, h);
+    saver.render(fb, seconds);
+    let bottom = h - 1;
+    while (bottom > 0 && !fb.px.subarray(bottom * w, bottom * w + w).includes(2)) bottom--;
+    const name = [...fb.px.subarray((bottom - 13) * w, (bottom + 1) * w)].map((v) => (v === 2 ? '#' : '.')).join('');
+    /* Everything above the name is the block: where its lit dots sit on average. */
+    let n = 0, sx = 0, sy = 0;
+    for (let y = 0; y < bottom - 16; y++) for (let x = 0; x < w; x++) if (fb.px[y * w + x]) { n++; sx += x; sy += y; }
+    return { bottom, name, n, x: sx / n, y: sy / n };
+  };
+  const first = look(0);
+  assert.ok(first.name.includes('#') && first.n > 500);
+  const lit = [...first.name].map((c, i) => (c === '#' ? i % w : -1)).filter((x) => x >= 0);
+  assert.ok(Math.abs(Math.min(...lit) + Math.max(...lit) - (w - 1)) <= 2, 'the name is centred');
+  for (let seconds = 0; seconds <= 600; seconds += 7.3) {
+    const now = look(seconds);
+    assert.equal(now.bottom, first.bottom, `the name is on the same rows after ${seconds.toFixed(1)} s`);
+    assert.equal(now.name, first.name, `and lights exactly the same dots after ${seconds.toFixed(1)} s`);
+  }
+  /* One turn takes eight seconds, so these all show the block at the same angle. */
+  const start = look(1);
+  for (const later of [9, 25, 57, 401, 3601]) {
+    const now = look(later);
+    assert.ok(Math.abs(now.x - start.x) < 1.5, `the block has not moved sideways after ${later} s (${(now.x - start.x).toFixed(2)} dots)`);
+    assert.ok(Math.abs(now.y - start.y) < 2.5, `nor up or down (${(now.y - start.y).toFixed(2)} dots)`);
+  }
+  assert.ok(Math.abs(start.x - (w - 1) / 2) < 6, 'and it sits over the middle of the screen');
 });

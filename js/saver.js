@@ -183,13 +183,9 @@ export function createSaver({ letters = 'LE', name = 'L.E. SPICER CORP', hint = 
       const size = Math.max(14, Math.floor(Math.min((fb.h - words - gap - 8) / (reach.up + reach.down), (fb.w - 16) / (reach.side * 2))));
       const blockH = Math.ceil((reach.up + reach.down) * size);
       const contentH = blockH + gap + words;
-      const contentW = Math.max(reach.side * 2 * size, saverTextWidth(name, scale));
-      /* The whole picture wanders slowly, so that nothing sits on the same dots for hours. */
+      /* The picture stays in the middle of the screen. The block turns there, and nods a little; nothing travels. */
       const moving = saver.hold == null && !still;
-      const roomX = Math.max(0, Math.floor((fb.w - contentW) / 2) - 2), roomY = Math.max(0, Math.floor((fb.h - contentH) / 2) - 1);
-      const dx = moving ? Math.round(Math.sin(seconds / 17) * roomX * 0.85) : 0;
-      const dy = moving ? Math.round(Math.cos(seconds / 23) * roomY * 0.85) : 0;
-      const cx = Math.floor(fb.w / 2) + dx, top = Math.floor((fb.h - contentH) / 2) + dy;
+      const cx = Math.floor(fb.w / 2), top = Math.floor((fb.h - contentH) / 2);
       const angle = saver.hold != null ? saver.hold : still ? 0.6 : seconds * (Math.PI * 2 / 8);
       const tilt = TILT + (moving ? SWAY * Math.sin(seconds / 2.7) : 0);
       saverFrame(model, fb, { angle, tilt, cx, cy: top + Math.round(reach.up * size), size });
