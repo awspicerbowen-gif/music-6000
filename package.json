@@ -8,7 +8,9 @@
     "start": "python3 -m http.server 8888 --bind 127.0.0.1",
     "test": "node --test \"test/*.test.mjs\"",
     "e2e": "node tools/e2e.mjs",
+    "sounds": "node tools/sound-check.mjs",
     "icons": "node tools/make-icons.mjs",
-    "demo-page": "node tools/build-demo-page.mjs"
+    "demo-page": "node tools/build-demo-page.mjs",
+    "pack": "node tools/make-pack.mjs"
   }
 }

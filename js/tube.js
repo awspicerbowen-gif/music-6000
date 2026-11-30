@@ -1,6 +1,7 @@
 /* The tube: a character grid painted as raster scanlines on a canvas, plus the machine's way of
    writing on it. Three layers sit in the stage: an idle raster, the crisp text, and a blurred copy
-   of the text that gives the phosphor its glow. */
+   of the text that gives the phosphor its glow. The tube fills whatever space it is given, which
+   on the device is the whole screen. */
 
 import { MASK, norm, BLOCK } from './glyphs.js';
 import { Sound } from './sound.js';
@@ -52,8 +53,13 @@ export function fit() {
   el.core.height = el.rast.height = H;
   el.bloom.width = Math.max(1, Math.round(W / 3));
   el.bloom.height = Math.max(1, Math.round(H / 3));
-  const padX = Math.round(Math.max(12, width * 0.026) * dpr), padY = Math.round(Math.max(9, height * 0.04) * dpr);
-  const aw = W - 2 * padX, ah = H - 2 * padY;
+  /* Text margins: a share of the screen, or the gutter the stylesheet asks for where that is larger,
+     which is how notches and system bars are kept clear. The picture itself runs edge to edge. */
+  const cs = getComputedStyle(el.stage);
+  const edge = (side, least) => Math.round(Math.max(least, parseFloat(cs['padding' + side]) || 0) * dpr);
+  const padL = edge('Left', width * 0.026), padR = edge('Right', width * 0.026);
+  const padT = edge('Top', height * 0.04), padB = edge('Bottom', height * 0.04);
+  const aw = W - padL - padR, ah = H - padT - padB;
   dot = Math.max(1, Math.round(aw / (columns(width) * 6)));
   /* A cramped frame gets smaller dots rather than fewer than seven lines of text. */
   const smallest = Math.ceil(2.2 * dpr);
@@ -65,8 +71,8 @@ export function fit() {
   rowH = dot * 9;
   headH = rowH + dot * 5;
   T.rows = Math.max(3, Math.floor((ah - headH) / rowH));
-  ox = Math.floor((W - T.cols * cellW) / 2);
-  oy = padY + Math.max(0, Math.floor((ah - headH - T.rows * rowH) / 2));
+  ox = padL + Math.floor((aw - T.cols * cellW) / 2);
+  oy = padT + Math.max(0, Math.floor((ah - headH - T.rows * rowH) / 2));
   el.stage.style.setProperty('--bloom', Math.max(1.5, dot / dpr * 1.5).toFixed(2) + 'px');
   readTokens();
   /* The idle raster: every scanline glows faintly, lit or not. */

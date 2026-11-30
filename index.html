@@ -2,6 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<!-- What this page may load and talk to: its own files (the sound recordings among them), and Spotify. Nothing else, and no inline script. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self' https://api.spotify.com https://accounts.spotify.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <title>MU/SIC 6000</title>
 <meta name="description" content="A music terminal. Type a command, then a song.">
@@ -9,43 +12,23 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="MU/SIC 6000">
-<meta name="theme-color" content="#cfd1c3" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#262b28" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#020705">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" type="image/png" href="icons/icon-192.png">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Michroma&display=swap">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <main class="console">
-  <section class="monitor" aria-label="Display">
-    <div class="bezel">
-      <div class="tube" id="tube" data-power="standby">
-        <div class="stage" id="stage">
-          <canvas id="crt-raster" aria-hidden="true"></canvas>
-          <canvas id="crt-core" role="img" aria-label="Terminal display. Its text is repeated for screen readers."></canvas>
-          <canvas id="crt-bloom" aria-hidden="true"></canvas>
-        </div>
-        <div class="glass" aria-hidden="true"></div>
-      </div>
+  <section class="tube" id="tube" data-power="standby" aria-label="Display">
+    <div class="stage" id="stage">
+      <canvas id="crt-raster" aria-hidden="true"></canvas>
+      <canvas id="crt-core" role="img" aria-label="Terminal display. Its text is repeated for screen readers."></canvas>
+      <canvas id="crt-bloom" aria-hidden="true"></canvas>
     </div>
+    <div class="glass" aria-hidden="true"></div>
+    <button class="keys-toggle" id="keys" type="button" tabindex="-1" aria-pressed="false" hidden>KEYS</button>
   </section>
-
-  <div class="plate">
-    <div class="nameplate">
-      <span class="np-name">MU/SIC 6000</span>
-      <span class="np-sub">Audio control terminal</span>
-    </div>
-    <div class="lamps">
-      <span class="lamp" id="lamp-pwr" data-state="warn"><i></i><b>PWR</b></span>
-      <span class="lamp" id="lamp-link" data-state="warn"><i></i><b>LINK</b></span>
-      <span class="lamp" id="lamp-play" data-state="off"><i></i><b>PLAY</b></span>
-      <span class="lamp" id="lamp-snd" data-state="go"><i></i><b>SND</b></span>
-      <button class="switch" id="keys" type="button" tabindex="-1" aria-pressed="false" hidden>KEYS</button>
-    </div>
-  </div>
-
   <div class="deck" id="deck" role="group" aria-label="Keyboard" hidden></div>
   <div class="sr" id="sr-log" role="log" aria-live="polite"></div>
 </main>

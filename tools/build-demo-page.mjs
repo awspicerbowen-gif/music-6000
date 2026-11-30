@@ -13,17 +13,18 @@ const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
 
 /* Modules in dependency order. Imports and exports are stripped and everything shares one scope,
    so top-level names must stay unique across these files. */
-const MODULES = ['util', 'glyphs', 'sound', 'tube', 'commands', 'music-demo', 'spotify', 'app'];
+const MODULES = ['util', 'glyphs', 'pack', 'sound', 'tube', 'commands', 'music-demo', 'spotify', 'app'];
 
 export function buildDemoPage({ debug = false } = {}) {
   const html = read('index.html');
   const main = html.match(/<main class="console">[\s\S]*?<\/main>/);
   if (!main) throw new Error('could not find the console markup in index.html');
 
-  let css = read('style.css');
-  const gutter = /\/\* PAGE-GUTTER \*\/\n\s*padding:[^\n]*\n/;
-  if (!gutter.test(css)) throw new Error('could not find the page gutter in style.css');
-  css = css.replace(gutter, 'padding-block: 6px;\n  padding-left: max(16px, env(safe-area-inset-left, 0px));\n  padding-right: max(16px, env(safe-area-inset-right, 0px));\n');
+  const css = read('style.css');
+  /* The host asks for a text gutter of 16px or the device's safe area, whichever is larger. The stage does that. */
+  for (const side of ['left', 'right']) {
+    if (!css.includes('padding-' + side + ': max(16px, env(safe-area-inset-' + side + ', 0px))')) throw new Error('style.css no longer keeps the ' + side + ' text gutter');
+  }
 
   const seen = new Map();
   let js = '';
@@ -38,11 +39,11 @@ export function buildDemoPage({ debug = false } = {}) {
   }
   if (/^\s*(import|export)\s/m.test(js)) throw new Error('an import or export survived packing');
 
-  const settings = { keysToggle: true, sleepAfterMinutes: 0, keepAwake: false };
+  /* The recordings are not packed into the page: publish the sounds/ folder beside it. */
+  const settings = { keysToggle: true, sleepAfterMinutes: 0, keepAwake: false, soundPack: 'sounds/pack.json' };
   return [
     '<title>MU/SIC 6000</title>',
     '<meta name="claude:viewport-fit-sides" content="cover">',
-    '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Michroma&display=swap">',
     '<style>\n' + css + '</style>',
     '',
     main[0],

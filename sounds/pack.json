@@ -1,0 +1,107 @@
+{
+  "name": "Period hardware",
+  "note": "Cut from public-domain recordings by tools/make-pack.mjs. See CREDITS.md. A sound with a second version (print2, ok2, error2) is used when the terminal is set to VOICE 2.",
+  "sounds": {
+    "key": {
+      "gain": 0.447,
+      "jitter": 0.05,
+      "files": [
+        "key-1.wav",
+        "key-2.wav",
+        "key-3.wav",
+        "key-4.wav",
+        "key-5.wav",
+        "key-6.wav",
+        "key-7.wav",
+        "key-8.wav"
+      ]
+    },
+    "feed": {
+      "gain": 0.178,
+      "jitter": 0.04,
+      "files": [
+        "feed.wav"
+      ]
+    },
+    "seek": {
+      "gain": 0.447,
+      "files": [
+        "seek-1.wav",
+        "seek-2.wav",
+        "seek-3.wav"
+      ]
+    },
+    "print": {
+      "gain": 0.299,
+      "files": [
+        "print.wav"
+      ]
+    },
+    "print2": {
+      "gain": 0.456,
+      "files": [
+        "print-2.wav"
+      ]
+    },
+    "ok": {
+      "gain": 0.399,
+      "files": [
+        "ok.wav"
+      ]
+    },
+    "ok2": {
+      "gain": 0.355,
+      "files": [
+        "ok-2.wav"
+      ]
+    },
+    "deny": {
+      "gain": 0.317,
+      "files": [
+        "deny.wav"
+      ]
+    },
+    "error": {
+      "gain": 0.447,
+      "files": [
+        "error.wav"
+      ]
+    },
+    "error2": {
+      "gain": 0.447,
+      "files": [
+        "error-2.wav"
+      ]
+    },
+    "fault": {
+      "gain": 0.563,
+      "files": [
+        "fault.wav"
+      ]
+    },
+    "powerOn": {
+      "gain": 0.632,
+      "files": [
+        "power-on.wav"
+      ]
+    },
+    "powerOff": {
+      "gain": 0.502,
+      "files": [
+        "power-off.wav"
+      ]
+    },
+    "hum": {
+      "gain": 0.044,
+      "files": [
+        "hum.wav"
+      ]
+    },
+    "ambience": {
+      "gain": 0.065,
+      "files": [
+        "ambience.wav"
+      ]
+    }
+  }
+}

@@ -9,6 +9,7 @@ import { T, N, DIM, ALERT, INV, cells, say, addLine, touch, resetBlink, initTube
 import { parse, nearest } from './commands.js';
 import { createDemo } from './music-demo.js';
 import { createSpotify, MusicError } from './spotify.js';
+import { packAddress } from './pack.js';
 
 const $ = (id) => document.getElementById(id);
 const NAME = 'MU/SIC 6000';
@@ -20,12 +21,11 @@ const CFG = Object.assign({
   blockExplicit: true,     // Leave out songs Spotify marks as explicit.
   maxVolume: 9,            // Loudest the VOLUME command will go, 0 to 9.
   keyClicks: true,         // Key sounds when typing.
+  soundPack: '',           // Where the recorded sounds are, e.g. 'sounds/pack.json'. Empty: all synthesised.
   keepAwake: true,         // Ask the device not to dim while the terminal is awake.
   sleepAfterMinutes: 15,   // Back to standby after this long with no typing. 0 means never.
   screenKeys: false,       // Show an on-screen keyboard. Off: a connected keyboard is expected.
   keysToggle: false,       // Show a KEYS button that turns the on-screen keyboard on and off.
-  authBase: 'https://accounts.spotify.com',
-  apiBase: 'https://api.spotify.com/v1',
 }, window.MUSIC6000 || {});
 
 /* Storage that never throws: private windows and locked-down browsers fall back to memory. */
@@ -42,12 +42,19 @@ function safeStorage() {
 const store = safeStorage();
 
 /* ═════════ Music ═════════ */
+/* Two guards on where the Spotify link may run and whom it may talk to.
+   Inside someone else's frame it does not run at all. And the addresses of Spotify's servers can
+   only be swapped (for the stand-in used by the tests) when the page is served from this machine. */
+const framed = (() => { try { return window.top !== window.self; } catch (e) { return true; } })();
+const onLoopback = location.hostname === '127.0.0.1' || location.hostname === '[::1]';
+const SPOTIFY = { authBase: 'https://accounts.spotify.com', apiBase: 'https://api.spotify.com/v1' };
 const redirectUri = CFG.redirectUri || (location.origin + location.pathname.replace(/index\.html$/, ''));
-const Music = CFG.clientId
+const Music = CFG.clientId && !framed
   ? createSpotify({
-    clientId: CFG.clientId, redirectUri, market: CFG.market, blockExplicit: CFG.blockExplicit,
-    authBase: CFG.authBase, apiBase: CFG.apiBase, storage: store,
-    fetch: (...args) => window.fetch(...args), crypto: window.crypto,
+    clientId: String(CFG.clientId), redirectUri, market: CFG.market, blockExplicit: CFG.blockExplicit !== false,
+    authBase: onLoopback && CFG.authBase ? CFG.authBase : SPOTIFY.authBase,
+    apiBase: onLoopback && CFG.apiBase ? CFG.apiBase : SPOTIFY.apiBase,
+    storage: store, fetch: (...args) => window.fetch(...args), crypto: window.crypto,
   })
   : createDemo();
 
@@ -79,21 +86,26 @@ const wallClock = () => { const d = new Date(); return String(d.getHours()).padS
 const posNow = () => (P.track ? Math.min(P.track.dur || 0, P.pos + (P.playing ? (Date.now() - P.at) / 1000 : 0)) : 0);
 const idOf = (t) => (t ? t.uri || t.title : '');
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new MusicError('OFFLINE')), ms))]);
-function lamp(id, state) { const el = $('lamp-' + id); if (el) el.dataset.state = state; }
+/* With no housing there are no lamps. These states (pwr, link, play, snd) are kept on the tube
+   element as data attributes, and the operator reads them in the status bar. */
+function lamp(id, state) { tubeEl.dataset[id] = state; }
 
 function refreshStatus(force) {
   let left, right, brief, prog = null;
+  /* With no lamps, the status bar is where the terminal shows that its own sound is off. */
+  const mute = Sound.on ? '' : 'MUTE  ';
   if (S.mode === 'standby') { left = NAME; right = brief = 'STANDBY'; }
   else if (P.track) {
     const pos = posNow();
     left = (P.playing ? NOTE : HOLD) + ' ' + norm(P.track.title + (P.track.artist ? ' - ' + P.track.artist : ''));
-    right = P.playing ? clock(pos) + '/' + clock(P.track.dur) : 'ON HOLD ' + clock(pos);
-    brief = P.playing ? clock(pos) : 'ON HOLD';
+    right = mute + (P.playing ? clock(pos) + '/' + clock(P.track.dur) : 'ON HOLD ' + clock(pos));
+    brief = mute + (P.playing ? clock(pos) : 'ON HOLD');
     prog = P.track.dur ? Math.min(1, pos / P.track.dur) : null;
   } else {
-    left = NAME + (Music.linked() ? '  READY' : '  NOT LINKED');
-    brief = P.volume == null ? wallClock() : 'VOL ' + P.volume;
-    right = P.volume == null ? wallClock() : brief + '  ' + wallClock();
+    left = NAME + '  ' + (Music.kind === 'demo' ? 'DEMO' : Music.linked() ? 'READY' : 'NOT LINKED');
+    const volume = P.volume == null ? '' : 'VOL ' + P.volume;
+    brief = mute + (volume || wallClock());
+    right = mute + (volume ? volume + '  ' : '') + wallClock();
   }
   const q = prog == null ? -1 : Math.round(prog * T.cols * 6);
   if (force || left !== T.status.left || right !== T.status.right || q !== T.status.q) {
@@ -172,6 +184,7 @@ const unlinked = () => fault(new MusicError('NOT_LINKED'));
 const tubeEl = $('tube'), deck = $('deck');
 
 function standby() {
+  if (tubeEl.dataset.power === 'on') Sound.powerDown();
   leavePick();
   S.mode = 'standby'; S.busy = false; S.confirm = null;
   tubeEl.dataset.power = 'standby';
@@ -240,7 +253,7 @@ async function bootSequence() {
     else {
       Sound.error();
       await say(note.status === 'refused' ? 'SPOTIFY LINK WAS REFUSED.' : 'SPOTIFY LINK FAILED.', { a: ALERT });
-      if (note.detail) await say(String(note.detail).slice(0, 70), { a: DIM });
+      if (note.status === 'failed' && note.detail) await say(String(note.detail).slice(0, 70), { a: DIM });
     }
   }
   if (link.hint) await say(link.hint);
@@ -264,7 +277,7 @@ async function turn(fn) {
     console.error(err);
     leavePick();
     S.mode = 'command';
-    Sound.error();
+    Sound.fault();
     await say('SYSTEM FAULT. TRY AGAIN.', { a: ALERT });
   }
   T.head = false; S.busy = false;
@@ -370,6 +383,15 @@ async function handle(raw) {
       await say(on ? 'TERMINAL SOUND ON.' : 'TERMINAL SOUND OFF.');
       return;
     }
+    case 'VOICE': {
+      /* Where the pack has two versions of a sound, choose which set is used. */
+      const n = cmd.rest === '1' ? 1 : cmd.rest === '2' ? 2 : Sound.voice === 2 ? 1 : 2;
+      Sound.voice = n;
+      store.setItem('music6000.voice', String(n));
+      Sound.okTone();
+      await say('SOUND SET ' + n + ' SELECTED.');
+      return;
+    }
     case 'CLEAR': T.lines = []; touch(); return;
     case 'TEST': return test();
     case 'SLEEP':
@@ -449,12 +471,12 @@ async function help() {
 async function helpMore() {
   if (T.rows < 10) {
     await say('MORE COMMANDS', { a: DIM });
-    await say(' SPEAKER  SOUND  CLEAR  TEST', { cps: 150, gap: 30 });
+    await say(' SPEAKER  SOUND  VOICE  CLEAR  TEST', { cps: 150, gap: 30 });
     await say(' LINK  UNLINK  GOOD NIGHT', { cps: 150, gap: 30 });
     return;
   }
   await table('MORE COMMANDS', [
-    ['SPEAKER', 'CHOOSE WHERE MUSIC PLAYS'], ['SOUND', 'TERMINAL SOUND ON OR OFF'], ['CLEAR', 'WIPE THE SCREEN'],
+    ['SPEAKER', 'CHOOSE WHERE MUSIC PLAYS'], ['SOUND', 'TERMINAL SOUND ON OR OFF'], ['VOICE', 'SWAP SOUND SET, 1 OR 2'], ['CLEAR', 'WIPE THE SCREEN'],
     ['TEST', 'CHECK SCREEN AND SOUND'], ['LINK', 'CONNECT SPOTIFY'], ['UNLINK', 'DISCONNECT SPOTIFY'],
   ]);
   await say('GOOD NIGHT PUTS ME TO SLEEP.', { a: DIM });
@@ -640,13 +662,17 @@ async function test() {
   await say([[BLOCK.repeat(6), N], [SHADE.repeat(6), DIM], [' ' + NOTE + ' ' + HOLD, N]]);
   await say('SOUND TEST', { a: DIM });
   const run = [
-    ['KEY', () => Sound.key(false)], ['PRINT', () => Sound.seek(0.35)], ['CONFIRM', () => Sound.okTone()],
-    ['REFUSE', () => Sound.deny()], ['FAULT', () => Sound.error()], ['POWER', () => Sound.power()],
+    ['KEY', 600, () => { Sound.key(false); setTimeout(() => Sound.key(true), 240); }],
+    ['PRINT', 800, () => { for (let i = 0; i < 44; i++) if (i % 6 !== 5) Sound.chatter(i / 78); }],
+    ['DRIVE', 1250, () => Sound.seek(1.0)],
+    ['CONFIRM', 550, () => Sound.okTone()], ['REFUSE', 550, () => Sound.deny()], ['FAULT', 700, () => Sound.error()],
+    ['POWER ON', 1700, () => Sound.power()], ['POWER OFF', 900, () => Sound.powerDown()],
+    ['BREAKDOWN', 2700, () => Sound.fault()],
   ];
-  for (const [label, fn] of run) {
+  for (const [label, wait, fn] of run) {
     await say(' ' + label, { gap: 250 });
     fn();
-    await sleep(label === 'POWER' ? 1200 : 550);
+    await sleep(wait);
   }
   await say('TEST COMPLETE.');
 }
@@ -654,7 +680,8 @@ async function test() {
 function setSound(on) {
   Sound.set(on);
   store.setItem('music6000.sound', on ? '1' : '0');
-  lamp('snd', on ? 'go' : 'off');
+  sync();
+  refreshStatus(true);
 }
 
 /* ═════════ Keys ═════════ */
@@ -784,15 +811,17 @@ const wantColumns = (width) => (deck.hidden
 
 /* ═════════ Switch on ═════════ */
 if (store.getItem('music6000.sound') === '0') Sound.set(false);
+if (store.getItem('music6000.voice') === '2') Sound.voice = 2;
+/* The recordings are fetched now and made ready at the first key press. Without them, or until
+   they arrive, every sound is synthesised instead. */
+const packUrl = packAddress(CFG.soundPack);
+if (packUrl) Sound.usePack(packUrl, (u) => window.fetch(u));
 showDeck(!!CFG.screenKeys);
 const keysButton = $('keys');
 if (keysButton) {
   keysButton.hidden = !CFG.keysToggle;
   keysButton.addEventListener('click', () => { showDeck(deck.hidden); keysButton.blur(); });
 }
-const linkLabel = $('lamp-link') && $('lamp-link').querySelector('b');
-if (linkLabel) linkLabel.textContent = Music.kind === 'demo' ? 'LINK · DEMO' : 'LINK';
-
 initTube({ stage: $('stage'), core: $('crt-core'), bloom: $('crt-bloom'), rast: $('crt-raster'), log: $('sr-log') }, wantColumns);
 standby();
 

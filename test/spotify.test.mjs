@@ -252,14 +252,14 @@ test('play goes to the chosen speaker, then the active one, then the only one', 
 
 test('play says so when it cannot tell where to play', async () => {
   const none = make({ seed: LINKED, handler: () => json({ devices: [] }) });
-  await assert.rejects(none.sp.play({ uri: 'u' }), (err) => err.code === 'NO_SPEAKER');
+  await assert.rejects(none.sp.play({ uri: 'spotify:track:u' }), (err) => err.code === 'NO_SPEAKER');
 
   const many = make({ seed: LINKED, handler: () => json({ devices: [device('k', 'Kitchen'), device('p', 'Playroom')] }) });
-  await assert.rejects(many.sp.play({ uri: 'u' }), (err) => err.code === 'CHOOSE_SPEAKER');
+  await assert.rejects(many.sp.play({ uri: 'spotify:track:u' }), (err) => err.code === 'CHOOSE_SPEAKER');
   assert.equal(many.fetch.calls.some((c) => c.path === '/v1/me/player/play'), false);
 
   const restricted = make({ seed: LINKED, handler: () => json({ devices: [device('k', 'Car', { is_restricted: true })] }) });
-  await assert.rejects(restricted.sp.play({ uri: 'u' }), (err) => err.code === 'NO_SPEAKER');
+  await assert.rejects(restricted.sp.play({ uri: 'spotify:track:u' }), (err) => err.code === 'NO_SPEAKER');
 });
 
 test('queue, pause, resume and skip use the documented calls', async () => {
@@ -373,4 +373,20 @@ test('unlink forgets the tokens', () => {
   sp.unlink();
   assert.equal(sp.linked(), false);
   assert.equal(storage.dump()['music6000.tokens'], undefined);
+});
+
+test('a song address that is not one of Spotify’s is never sent on', async () => {
+  for (const uri of ['https://evil.example/song', 'spotify:track:abc&device_id=other', 'spotify:playlist:abc', '', undefined, 42]) {
+    const { sp, fetch } = make({ seed: LINKED, handler: () => json({ devices: [device('k', 'Kitchen', { is_active: true })] }) });
+    await assert.rejects(sp.play({ uri }), (err) => err instanceof MusicError && err.code === 'FAULT');
+    await assert.rejects(sp.enqueue({ uri }), (err) => err instanceof MusicError && err.code === 'FAULT');
+    assert.equal(fetch.calls.length, 0, 'nothing may be sent for ' + String(uri));
+  }
+});
+
+test('a refusal reason from the address bar is passed on only if it is a plain code', async () => {
+  for (const [planted, kept] of [['access_denied', 'access_denied'], ['<b>PHONE 0800</b>', ''], ['CALL NOW', ''], ['a'.repeat(60), '']]) {
+    const { sp } = make();
+    assert.deepEqual(await sp.finishLogin('?error=' + encodeURIComponent(planted)), { status: 'refused', detail: kept });
+  }
 });

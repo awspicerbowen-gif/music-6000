@@ -26,10 +26,13 @@ export class MusicError extends Error {
   }
 }
 
-export const SCOPES = 'user-read-playback-state user-read-currently-playing user-modify-playback-state user-read-private';
+/* The least the terminal needs: see what is playing and where, and control it. Nothing about the
+   account itself (name, email, subscription) is asked for. */
+export const SCOPES = 'user-read-playback-state user-read-currently-playing user-modify-playback-state';
 
 const TOKENS = 'music6000.tokens', PKCE = 'music6000.pkce', SPEAKER = 'music6000.speaker';
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+const PLAYABLE = /^spotify:(track|episode):[A-Za-z0-9]{1,64}$/;
 
 const b64url = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
@@ -116,7 +119,9 @@ export function createSpotify(opts) {
     if (!q.has('code') && !q.has('error')) return { status: 'none' };
     const saved = read(PKCE);
     write(PKCE, null);
-    if (q.has('error')) return { status: 'refused', detail: q.get('error') };
+    /* The reason comes from the address bar, which anyone can write. Only pass on a plain error code. */
+    const why = q.get('error') || '';
+    if (q.has('error')) return { status: 'refused', detail: /^[a-z_]{1,40}$/.test(why) ? why : '' };
     if (!saved || !saved.state || saved.state !== q.get('state')) return { status: 'failed', detail: 'the reply did not match the request' };
     try {
       keep(await tokenRequest({
@@ -250,14 +255,23 @@ export function createSpotify(opts) {
     }
   }
 
+  /* Only ever send Spotify an address that looks like one of its own songs. */
+  const uriOf = (track) => {
+    const uri = track && track.uri;
+    if (typeof uri !== 'string' || !PLAYABLE.test(uri)) throw new MusicError('FAULT', 'not a song address');
+    return uri;
+  };
+
   async function play(track) {
+    const uri = uriOf(track);
     const d = await target();
-    await api('PUT', '/me/player/play', { query: { device_id: d.id }, body: { uris: [track.uri] } });
+    await api('PUT', '/me/player/play', { query: { device_id: d.id }, body: { uris: [uri] } });
     return d;
   }
   async function enqueue(track) {
+    const uri = uriOf(track);
     const d = await target();
-    await api('POST', '/me/player/queue', { query: { uri: track.uri, device_id: d.id } });
+    await api('POST', '/me/player/queue', { query: { uri, device_id: d.id } });
     return null;                         // Spotify does not say where in the line it landed
   }
   async function pause() { await api('PUT', '/me/player/pause'); }

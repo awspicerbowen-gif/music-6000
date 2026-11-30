@@ -6,6 +6,10 @@ window.MUSIC6000 = {
   /* From your app at https://developer.spotify.com/dashboard. Leave empty for a demo unit. */
   clientId: '',
 
+  /* Your country, as two letters. Spotify uses it to leave out songs that cannot be played here.
+     The terminal does not ask Spotify for anything about your account, so it has to be told. */
+  market: 'GB',
+
   /* Leave out songs Spotify marks as explicit. */
   blockExplicit: true,
 
@@ -14,6 +18,10 @@ window.MUSIC6000 = {
 
   /* Key sounds as you type. SOUND OFF silences everything; this turns off only the keys. */
   keyClicks: true,
+
+  /* The recorded sounds: real period hardware, cut from public-domain recordings (sounds/CREDITS.md).
+     Make this '' to have every sound synthesised instead. */
+  soundPack: 'sounds/pack.json',
 
   /* Back to standby after this many minutes without typing. 0 means never. The music carries on. */
   sleepAfterMinutes: 15,

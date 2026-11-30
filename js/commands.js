@@ -16,7 +16,7 @@ export const PHRASE = {
 };
 
 /* Commands worth suggesting when a word is nearly right. */
-export const KNOWN = ['HELP', 'PLAY', 'QUEUE', 'PAUSE', 'RESUME', 'SKIP', 'VOLUME', 'STATUS', 'SPEAKER', 'SOUND', 'CLEAR', 'LINK'];
+export const KNOWN = ['HELP', 'PLAY', 'QUEUE', 'PAUSE', 'RESUME', 'SKIP', 'VOLUME', 'STATUS', 'SPEAKER', 'SOUND', 'VOICE', 'CLEAR', 'LINK'];
 
 const letters = (w) => [...w].sort().join('');
 

@@ -46,6 +46,7 @@ export async function launch() {
   let seq = 0;
   const pending = new Map();
   const errors = [];
+  const requests = [];                 // every address the page asked for, in order
   ws.addEventListener('message', (ev) => {
     const m = JSON.parse(ev.data);
     if (m.id && pending.has(m.id)) {
@@ -57,6 +58,8 @@ export async function launch() {
       errors.push('EXCEPTION ' + ((d.exception && d.exception.description) || d.text));
     } else if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') {
       errors.push('CONSOLE ' + m.params.args.map((a) => a.value ?? a.description).join(' '));
+    } else if (m.method === 'Network.requestWillBeSent') {
+      requests.push(m.params.request.url);
     } else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') {
       errors.push('LOG ' + m.params.entry.text + ' ' + (m.params.entry.url || ''));
     }
@@ -69,6 +72,7 @@ export async function launch() {
   await send('Page.enable');
   await send('Runtime.enable');
   await send('Log.enable');
+  await send('Network.enable');
 
   /* Evaluate in the page. Throws if the page throws. */
   async function js(expression, awaitPromise = false) {
@@ -111,5 +115,5 @@ export async function launch() {
     await sleep(400);
     fs.rmSync(profile, { recursive: true, force: true });
   }
-  return { send, js, view, goto, shot, key, type, tap, close, errors };
+  return { send, js, view, goto, shot, key, type, tap, close, errors, requests };
 }

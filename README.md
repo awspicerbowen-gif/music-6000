@@ -1,8 +1,8 @@
 # MU/SIC 6000
 
-A music terminal for children. It runs full screen on an iPad with a keyboard connected, looks and
-sounds like a ship's computer from a 1970s science fiction film, and plays what they ask for on your
-Spotify. To hear a song they type a command, then the song.
+A music terminal for children. It fills the whole screen of an iPad with a keyboard connected, looks
+and sounds like a ship's computer from a 1970s science fiction film, and plays what they ask for on
+your Spotify. To hear a song they type a command, then the song.
 
 ```
 > PLAY
@@ -18,7 +18,13 @@ PLAYBACK STARTED.
 ```
 
 It is a plain web page: no app store, no server of its own, nothing to install but a home-screen
-icon. The look, the wording and every sound are original to this project; nothing is taken from any film.
+icon. The whole display is the tube; nothing is drawn around it.
+
+The sounds are real period hardware: an IBM keyboard, a CRT monitor switching on, a floppy drive, a
+teletype, and tones and buzzers from the working libraries of Hollywood sound editors of the 1930s to
+1980s. Every one is a public-domain recording, credited in [sounds/CREDITS.md](sounds/CREDITS.md).
+Any sound without a recording is synthesised in the browser instead. The look and the wording are
+made here. Nothing is taken from any film or game.
 
 ## What you need
 
@@ -36,10 +42,9 @@ icon. The look, the wording and every sound are original to this project; nothin
    the Premium subscription.
 2. **Create app.** Any name and description. Under "Which API/SDKs are you planning to use?" tick
    **Web API**.
-3. Under **Redirect URIs** add both of these, exactly as written, trailing slash included:
-   - `http://127.0.0.1:8888/` (for trying it on this Mac)
-   - the address the iPad will open, once you have one (step 4), for example
-     `https://your-name.github.io/music-6000/`
+3. Under **Redirect URIs** add the address the iPad will open, exactly as written, trailing slash
+   included, for example `https://your-name.github.io/music-6000/`. To try it on this Mac as well,
+   also add `http://127.0.0.1:8888/`, and take that one out again when you have finished.
 4. Save, then copy the **Client ID** from the app's settings page.
 
 If the children will use a different Spotify account from the one that created the app, add that
@@ -52,7 +57,7 @@ clientId: 'paste it here',
 ```
 
 The Client ID is not a secret. The login itself is kept on the device that logged in and is never
-written to any file here.
+written to any file here. Set `market` in the same file to your own country.
 
 ### 3. Try it on the Mac
 
@@ -67,10 +72,7 @@ type `LINK`, log in to Spotify, press any key again, and type `PLAY`.
 
 The iPad needs an `https://` address. Any host that serves plain files will do: GitHub Pages,
 Cloudflare Pages and Netlify all have free tiers. Upload the whole folder (the `test` and `tools`
-folders are not needed). Nothing in it is private, and nobody else can use it to play music on
-your account: they would have to log in as you.
-
-Add the final address to the Redirect URIs in step 1.
+folders are not needed). Read "Security" below before choosing where.
 
 ### 5. Install it on the iPad
 
@@ -100,7 +102,8 @@ For grown-ups (`HELP 2`):
 | Type | To |
 |------|----|
 | `SPEAKER` | Choose which speaker the music plays on. The choice is remembered. |
-| `SOUND OFF`, `SOUND ON` | Silence the terminal's own sounds. Remembered. |
+| `SOUND OFF`, `SOUND ON` | Silence the terminal's own sounds. Remembered. The top line shows `MUTE`. |
+| `VOICE`, `VOICE 1`, `VOICE 2` | Swap between two sets of sounds. Set 1 prints with a teletype and complains with a buzzer; set 2 is electronic. Remembered. |
 | `LINK`, `UNLINK` | Connect or disconnect Spotify. |
 | `TEST` | Show every character and play every sound. |
 | `CLEAR` | Wipe the screen. |
@@ -112,18 +115,57 @@ When a list is showing, typing `0` cancels.
 
 It is forgiving: `PLYA` gets "DID YOU MEAN PLAY?", and saying `PLEASE` is noticed.
 
+The top line is the only fixed thing on screen. It shows what is playing and how far through, or
+when idle whether the terminal is `READY`, `NOT LINKED` or a `DEMO`, the volume, and the time.
+
 ## Settings (`config.js`)
 
 | Setting | Default | What it does |
 |---------|---------|--------------|
 | `clientId` | empty | Your Spotify Client ID. Empty runs a demo unit with 30 pretend songs and no music. |
+| `market` | `'GB'` | Your country, two letters. Spotify uses it to leave out songs that cannot be played there. |
 | `blockExplicit` | `true` | Leaves out songs Spotify marks as explicit. Spotify's marking is not perfect. |
 | `maxVolume` | `9` | The loudest `VOLUME` will go. It cannot stop someone turning the speaker's own knob. |
 | `keyClicks` | `true` | Key sounds as you type. |
+| `soundPack` | `'sounds/pack.json'` | Where the recorded sounds are. Empty has every sound synthesised instead. |
 | `sleepAfterMinutes` | `15` | Standby after this long without typing. The music carries on. `0` is never. |
 | `keepAwake` | `true` | Asks the iPad not to dim while the terminal is awake. |
-| `screenKeys` | `false` | Shows an on-screen keyboard. |
-| `market` | empty | A two-letter country such as `'GB'`, if search results look wrong for your country. |
+| `screenKeys` | `false` | Shows an on-screen keyboard under the tube. |
+
+## Security
+
+**What there is to protect.** One thing: the Spotify login kept on the iPad. Someone holding it
+could control playback and see what is playing. They could not see a password, payment details,
+or the account's name and email, because the terminal never asks Spotify for those. There is no
+server and no secret anywhere in this project.
+
+**What the page does about it.**
+
+- It may load only its own files and talk only to Spotify. A content policy at the top of
+  `index.html` enforces that in the browser: no code, fonts, images or analytics from anywhere
+  else, no inline script, no building code from text.
+- Nothing from outside is ever turned into HTML or code. Song titles and the address bar are
+  drawn on the tube as dots.
+- A login reply is accepted only if it answers a request this terminal made (PKCE and a one-time
+  state value). Anything else is thrown away without being sent anywhere.
+- Opened inside another page's frame, it runs as a demo unit and leaves the account alone.
+- It asks Spotify for playback control and nothing more.
+
+`npm test` and `npm run e2e security` check each of these, so a later change cannot quietly undo them.
+
+**What it depends on, which the code cannot do for you.**
+
+- **Whoever can change this repository controls what the iPad runs.** Protect the account it lives
+  in: two-factor sign-in, no force-pushes to `main`, and no acting on issues or pull requests from
+  strangers. An assistant or script with a login to that account can change the code just as you can.
+- **A web address shares its storage.** Every site published under the same address (on GitHub
+  Pages, every project of the same account) can read what the others have stored, this login
+  included. Publish nothing there that runs code you do not trust, or give the terminal an address
+  of its own.
+- **Spotify's list of Redirect URIs** should hold only addresses in use. Take the `127.0.0.1` one
+  out when you are not testing on the Mac.
+- **To cut a terminal off:** `UNLINK` removes its copy of the login. To cancel the login at Spotify
+  itself, open <https://www.spotify.com/account/apps/> and remove the app.
 
 ## Things worth knowing
 
@@ -139,6 +181,8 @@ It is forgiving: `PLYA` gets "DID YOU MEAN PLAY?", and saying `PLEASE` is notice
 - **Sound.** The terminal's sounds are mixed in with other audio and obey the iPad's mute switch,
   so if it is silent, check that first. Some browsers will not start sound from a key press alone;
   the terminal then says "SOUND IS LOCKED. TAP THE SCREEN ONCE."
+- **The iPad's own clock and battery strip** stays on top of home-screen web pages. The terminal
+  keeps its text clear of it.
 - **Spotify's rules for personal apps** have changed several times. This was built against the
   Web API reference as it stood on 30 November 2026.
 
@@ -150,25 +194,23 @@ No build step and no dependencies: `index.html` loads the files in `js/` as they
 |------|---------------|
 | `js/glyphs.js` | The character set: 5x7 dot patterns, drawn by hand. |
 | `js/tube.js` | The display. Text is painted on a canvas as raster scanlines with a glow layer. |
-| `js/sound.js` | Every sound, synthesised in the browser. |
+| `js/sound.js` | Every sound: plays the recording if there is one, synthesises it if not. |
+| `js/pack.js` | Reads the list of recordings, trusting nothing in it. |
+| `sounds/` | The recordings (short clips, about 1.5 MB), `pack.json` saying which is which and how loud, and `CREDITS.md`. |
 | `js/commands.js` | Reading a typed line: aliases, near-miss suggestions. |
 | `js/app.js` | What each command does, the keys, standby and wake. |
 | `js/spotify.js` | The Spotify link: login (PKCE, no secret) and the calls used. |
 | `js/music-demo.js` | A pretend music service, used when there is no Client ID. |
-| `style.css` | The housing, in a day and a night colour scheme that follow the device. |
+| `style.css` | The tube, and the optional keyboard deck. |
 
 Checks:
 
-```bash
-npm test
-```
+| Run | What it does |
+|-----|--------------|
+| `npm test` | The logic, the Spotify link against hand-made replies, and the security rules. No browser, no network. |
+| `npm run e2e` | Drives the real page in headless Chrome, by key presses only, against a stand-in Spotify that enforces the login handshake. Screenshots land in `tools/shots/`. |
+| `npm run sounds` | Renders every sound without playing it, prints how loud each is, and writes them to `tools/shots/sounds.wav` to listen to. |
+| `npm run pack` | Rebuilds the clips in `sounds/` from the original recordings. Those are large and not kept here: download them into `sounds/src/` from the links in `sounds/CREDITS.md`. Cut points and loudness targets are in `tools/make-pack.mjs`. |
 
-runs the logic and the Spotify link against hand-made replies (no browser, no network), and
-
-```bash
-npm run e2e
-```
-
-drives the real page in headless Chrome, by key presses only, against a stand-in Spotify
-(`tools/mock-spotify.mjs`) that enforces the login handshake. Screenshots land in `tools/shots/`.
-The stand-in follows Spotify's documentation; it has not been checked against a real account.
+The stand-in Spotify (`tools/mock-spotify.mjs`) follows Spotify's documentation; it has not been
+checked against a real account.
