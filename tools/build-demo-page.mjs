@@ -13,7 +13,7 @@ const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
 
 /* Modules in dependency order. Imports and exports are stripped and everything shares one scope,
    so top-level names must stay unique across these files. */
-const MODULES = ['util', 'glyphs', 'pack', 'sound', 'tube', 'commands', 'music-demo', 'spotify', 'app'];
+const MODULES = ['util', 'glyphs', 'pack', 'sound', 'tube', 'saver', 'commands', 'music-demo', 'spotify', 'app'];
 
 export function buildDemoPage({ debug = false } = {}) {
   const html = read('index.html');
@@ -53,7 +53,7 @@ export function buildDemoPage({ debug = false } = {}) {
     '(() => {',
     "'use strict';",
     js,
-    debug ? 'window.__dbg = { T, S, P, Sound, Music };' : '',
+    debug ? 'window.__dbg = { T, S, P, Sound, Music, Saver, glitch, interferenceNow };' : '',
     '})();',
     '</script>',
     '',

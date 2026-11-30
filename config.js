@@ -23,6 +23,10 @@ window.MUSIC6000 = {
      Make this '' to have every sound synthesised instead. */
   soundPack: 'sounds/pack.json',
 
+  /* The screen saver: the two letters on the turning block, and the name underneath. */
+  logoLetters: 'LE',
+  logoName: 'L.E. SPICER CORP',
+
   /* Back to standby after this many minutes without typing. 0 means never. The music carries on. */
   sleepAfterMinutes: 15,
 

@@ -14,7 +14,7 @@ let config = {};
 let mockPort = 0;
 
 /* Serves the project as it is, with three test-only changes: config.js comes from the scenario,
-   app.js gets one line added that lets the test read the terminal's state, and the one line of the
+   app.js gets two lines added that let the test read the terminal's state, and the one line of the
    page's content policy that names Spotify's servers names the stand-in instead. The rest of the
    policy is the real one, so everything here runs under it. */
 const app = serveProject({
@@ -23,7 +23,7 @@ const app = serveProject({
     '/framed.html': () => ({ type: 'text/html; charset=utf-8', body: '<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><title>a page framing the terminal</title><iframe src="/" width="900" height="600"></iframe>' }),
   },
   rewrite: (urlPath, text) => {
-    if (urlPath === '/js/app.js') return text + '\nwindow.__dbg = { T, S, P, Sound, Music };\n';
+    if (urlPath === '/js/app.js') return text + "\nimport { interferenceNow } from './tube.js';\nwindow.__dbg = { T, S, P, Sound, Music, Saver, glitch, interferenceNow };\n";
     if (urlPath === '/index.html') {
       if (!text.includes(REAL_HOSTS)) throw new Error('index.html no longer limits connections to Spotify');
       return text.replace(REAL_HOSTS, "connect-src 'self' http://127.0.0.1:" + mockPort);
@@ -272,6 +272,81 @@ const scenarios = {
     await says('TEST COMPLETE.', 'TEST plays every sound without a hitch');
   },
 
+  /* The screen saver: a turning block of 3D pixels with a letter on each side, and a name under it. */
+  async saver() {
+    config = { sleepAfterMinutes: 0 };
+    await page.view(1180, 820, 2, 'dark');
+    await page.goto(appUrl);
+    await dormant();
+    const lit = () => page.js(`(() => { const c = document.getElementById('crt-core'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0, h = 0; for (let i = 3; i < d.length; i += 4 * 53) { if (d[i] > 40) { n++; h = (h * 31 + i) >>> 0; } } return [n, h]; })()`);
+    await sleep(500);
+    const first = await lit();
+    await sleep(700);
+    const second = await lit();
+    check(first[0] > 300, 'the resting tube shows a picture', String(first[0]));
+    check(first[1] !== second[1], 'and the picture is moving');
+    for (const [name, angle] of [['L', 0], ['turning', 0.75], ['E', Math.PI / 2], ['back', Math.PI]]) {
+      await page.js(`__dbg.Saver.hold = ${angle}`);
+      await sleep(450);
+      await page.shot(path.join(shots, `saver-${name}.png`));
+    }
+    /* Waking: the picture tears sideways from the moment of the key press, the terminal's own
+       screen arrives through it, and it settles. */
+    const strength = () => page.js('__dbg.interferenceNow()');
+    check(await strength() === 0, 'at rest the picture is steady');
+    await page.js('__dbg.Saver.hold = 0.75; __dbg.glitch(600000)');
+    await sleep(350);
+    await page.shot(path.join(shots, 'glitch-1-saver-breaking-up.png'));
+    await page.js('__dbg.Saver.hold = null; __dbg.glitch(1)');
+    await sleep(200);
+    await page.key('x');
+    await sleep(60);
+    const early = await strength();
+    check(early > 0.5 && await page.js('__dbg.S.mode') === 'boot', 'a key press tears the picture at once', String(early));
+    await page.shot(path.join(shots, 'glitch-2-waking.png'));
+    await ready();
+    await says('ARCHIVE ....... DEMO UNIT', 'then puts the saver away and wakes the terminal');
+    await waitFor(async () => (await strength()) === 0, 'the interference to end');
+    /* The text below the status bar, with the cursor put away so that nothing in it changes by itself. */
+    const picture = () => page.js(`(() => { const c = document.getElementById('crt-core'); const d = c.getContext('2d').getImageData(0, Math.round(c.height * 0.12), c.width, Math.round(c.height * 0.5)).data; let h = 0, n = 0; for (let i = 3; i < d.length; i += 4 * 7) { h = (h * 31 + d[i]) >>> 0; if (d[i] > 40) n++; } return [h, n]; })()`);
+    await page.js('window.__held = __dbg.T.input; __dbg.T.input = null; __dbg.glitch(1)');
+    await sleep(800);
+    const clean = await picture();
+    await page.js('__dbg.glitch(600000)');
+    await sleep(300);
+    const torn = await picture();
+    await page.shot(path.join(shots, 'glitch-3-text-tearing.png'));
+    await page.js('__dbg.glitch(1)');
+    await sleep(800);
+    const after = await picture();
+    check(clean[1] > 300 && torn[0] !== clean[0], 'interference moves the text about', clean.join(' ') + ' / ' + torn.join(' '));
+    check(after[0] === clean[0], 'and leaves the picture exactly as it was', clean.join(' ') + ' / ' + after.join(' '));
+    await page.js('__dbg.T.input = __held; __dbg.glitch(1)');
+    await page.shot(path.join(shots, 'glitch-4-settled.png'));
+    await line('play starman');
+    await page.type('logo');
+    await page.key('Enter');
+    await waitFor(() => page.js('__dbg.S.mode === "standby"'), 'LOGO to take effect');
+    check(await page.js('__dbg.P.playing') === true, 'LOGO shows the saver and leaves the music playing');
+    /* Anyone who has asked their device for less motion gets the change of picture without the tearing. */
+    await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
+    await page.goto(appUrl);
+    await dormant();
+    await page.key('x');
+    await sleep(60);
+    check(await strength() === 0, 'with less motion asked for, waking does not tear the picture');
+    await ready();
+    await says('ARCHIVE ....... DEMO UNIT', 'and the terminal wakes all the same');
+    await page.view(390, 760, 3, 'dark');
+    await page.goto(appUrl);
+    await dormant();
+    await page.js('__dbg.Saver.hold = 0.75');
+    await sleep(500);
+    await page.shot(path.join(shots, 'saver-phone.png'), { scale: 2 / 3 });
+    const size = await page.js('[document.documentElement.scrollWidth, innerWidth]');
+    check(size[0] <= size[1], 'the saver fits a phone-sized screen', size.join(' '));
+  },
+
   /* The demo unit, dark housing: no Spotify at all. */
   async demo() {
     config = { sleepAfterMinutes: 0 };
@@ -280,6 +355,8 @@ const scenarios = {
     await wakeUp();
     await says('ARCHIVE ....... DEMO UNIT');
     check((await statusBar()).includes('MU/SIC 6000  DEMO'), 'the status bar says it is a demo unit', await statusBar());
+    await page.js('for (let i = 0; i < 4; i++) document.getElementById("tube").dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "touch" }))');
+    check(await page.js('document.getElementById("deck").hidden') && await page.js('document.querySelectorAll("button").length') === 0, 'on the real terminal there is no button, and touching the screen brings up no keyboard');
     const grid = await page.js('[__dbg.T.cols, __dbg.T.rows]');
     check(grid[0] >= 38 && grid[0] <= 42 && grid[1] >= 13, 'full-screen tube gives about 40 columns and plenty of rows', grid.join(' x '));
     await line('help');
@@ -349,15 +426,28 @@ const scenarios = {
     check(await page.js('__dbg.Sound.pack.sounds.length') === 15, 'and plays the recordings published beside it');
     await line('play starman');
     await says('PLAYBACK STARTED.');
-    check(!(await page.js('document.getElementById("keys").hidden')), 'the packed page offers a KEYS button');
-    check(await page.js('document.getElementById("deck").hidden'), 'with the keyboard hidden to begin with');
-    await page.js('document.getElementById("keys").click()');
+    const tripleTap = 'for (let i = 0; i < 3; i++) document.getElementById("tube").dispatchEvent(new PointerEvent("pointerup", { bubbles: true }))';
+    check(await page.js('document.querySelectorAll("button").length') === 0, 'the packed page draws no button on the screen');
+    check(await page.js('document.getElementById("deck").hidden'), 'and the keyboard is hidden to begin with');
+    await page.js('document.getElementById("tube").dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "mouse" }))');
+    check(await page.js('document.getElementById("deck").hidden'), 'a click with a mouse leaves it hidden');
+    await sleep(800);
+    await page.js('document.getElementById("tube").dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "touch" }))');
     await sleep(400);
-    check(!(await page.js('document.getElementById("deck").hidden')) && await page.js('document.querySelectorAll(".key").length') === 40, 'KEYS brings up the on-screen keyboard');
+    check(!(await page.js('document.getElementById("deck").hidden')) && await page.js('document.querySelectorAll(".key").length') === 40, 'the touch of a finger brings up the on-screen keyboard');
+    await sleep(800);
+    await page.js(tripleTap);
+    await sleep(400);
+    check(await page.js('document.getElementById("deck").hidden'), 'three quick taps put it away');
+    await sleep(800);
+    await page.js(tripleTap);
+    await sleep(400);
+    check(!(await page.js('document.getElementById("deck").hidden')), 'and three more bring it back');
     const size = await page.js('[document.documentElement.scrollWidth, innerWidth, document.documentElement.scrollHeight, innerHeight]');
     check(size[0] <= size[1] && size[2] <= size[3], 'and it still fits the frame', size.join(' '));
     await page.shot(path.join(shots, 'page-1-with-keys.png'));
-    await page.js('document.getElementById("keys").click()');
+    await sleep(800);
+    await page.js(tripleTap);
     await sleep(400);
     await page.shot(path.join(shots, 'page-2-keyboard-only.png'));
     await page.view(390, 700, 3, 'dark');

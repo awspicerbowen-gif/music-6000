@@ -20,6 +20,11 @@ PLAYBACK STARTED.
 It is a plain web page: no app store, no server of its own, nothing to install but a home-screen
 icon. The whole display is the tube; nothing is drawn around it.
 
+When it rests, it shows a block of 3D pixels turning slowly, with a letter on each side (L, then E,
+then each again) and a name underneath. Any key wakes it: the picture loses its horizontal hold for
+a second and a half, tearing sideways while a bar of noise rolls down the tube, and the terminal's
+own screen is written through the last of it. Devices set to reduce motion skip the tearing.
+
 The sounds are real period hardware: an IBM keyboard, a CRT monitor switching on, a floppy drive, a
 teletype, and tones and buzzers from the working libraries of Hollywood sound editors of the 1930s to
 1980s. Every one is a public-domain recording, credited in [sounds/CREDITS.md](sounds/CREDITS.md).
@@ -107,7 +112,8 @@ For grown-ups (`HELP 2`):
 | `LINK`, `UNLINK` | Connect or disconnect Spotify. |
 | `TEST` | Show every character and play every sound. |
 | `CLEAR` | Wipe the screen. |
-| `GOOD NIGHT` | Hold the music and go to standby. Any key wakes it. |
+| `GOOD NIGHT` | Hold the music and go to the screen saver. Any key wakes it. |
+| `LOGO` | Go to the screen saver and leave the music playing. |
 
 Keys: **Enter** sends the line. **Backspace** rubs out. **Esc** clears the line. **Up** and **Down**
 bring back earlier commands, and move through a list when one is on screen (then **Enter** chooses).
@@ -128,7 +134,9 @@ when idle whether the terminal is `READY`, `NOT LINKED` or a `DEMO`, the volume,
 | `maxVolume` | `9` | The loudest `VOLUME` will go. It cannot stop someone turning the speaker's own knob. |
 | `keyClicks` | `true` | Key sounds as you type. |
 | `soundPack` | `'sounds/pack.json'` | Where the recorded sounds are. Empty has every sound synthesised instead. |
-| `sleepAfterMinutes` | `15` | Standby after this long without typing. The music carries on. `0` is never. |
+| `logoLetters` | `'LE'` | The two letters on the screen saver's turning block. |
+| `logoName` | `'L.E. SPICER CORP'` | The line under the block. Full stops are set close, so initials read as initials. |
+| `sleepAfterMinutes` | `15` | Screen saver after this long without typing. The music carries on. `0` is never. |
 | `keepAwake` | `true` | Asks the iPad not to dim while the terminal is awake. |
 | `screenKeys` | `false` | Shows an on-screen keyboard under the tube. |
 
@@ -193,7 +201,8 @@ No build step and no dependencies: `index.html` loads the files in `js/` as they
 | File | What is in it |
 |------|---------------|
 | `js/glyphs.js` | The character set: 5x7 dot patterns, drawn by hand. |
-| `js/tube.js` | The display. Text is painted on a canvas as raster scanlines with a glow layer. |
+| `js/tube.js` | The display. Text is painted on a canvas as raster scanlines with a glow layer. Also the interference shown when the picture changes over. |
+| `js/saver.js` | The screen saver: a small 3D renderer that draws the turning block as dots on the tube's grid. |
 | `js/sound.js` | Every sound: plays the recording if there is one, synthesises it if not. |
 | `js/pack.js` | Reads the list of recordings, trusting nothing in it. |
 | `sounds/` | The recordings (short clips, about 1.5 MB), `pack.json` saying which is which and how loud, and `CREDITS.md`. |

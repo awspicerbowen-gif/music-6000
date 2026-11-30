@@ -5,7 +5,8 @@
 import { MASK, BLOCK, SHADE, NOTE, HOLD, norm } from './glyphs.js';
 import { Sound } from './sound.js';
 import { sleep } from './util.js';
-import { T, N, DIM, ALERT, INV, cells, say, addLine, touch, resetBlink, initTube, logLine, isReduced } from './tube.js';
+import { T, N, DIM, ALERT, INV, cells, say, addLine, touch, resetBlink, initTube, logLine, isReduced, setScene, glitch, glitchShownFor } from './tube.js';
+import { createSaver } from './saver.js';
 import { parse, nearest } from './commands.js';
 import { createDemo } from './music-demo.js';
 import { createSpotify, MusicError } from './spotify.js';
@@ -22,10 +23,12 @@ const CFG = Object.assign({
   maxVolume: 9,            // Loudest the VOLUME command will go, 0 to 9.
   keyClicks: true,         // Key sounds when typing.
   soundPack: '',           // Where the recorded sounds are, e.g. 'sounds/pack.json'. Empty: all synthesised.
+  logoLetters: 'LE',       // The two letters on the turning block of the screen saver.
+  logoName: 'L.E. SPICER CORP',  // The line under it.
   keepAwake: true,         // Ask the device not to dim while the terminal is awake.
   sleepAfterMinutes: 15,   // Back to standby after this long with no typing. 0 means never.
   screenKeys: false,       // Show an on-screen keyboard. Off: a connected keyboard is expected.
-  keysToggle: false,       // Show a KEYS button that turns the on-screen keyboard on and off.
+  keysToggle: false,       // Three quick taps on the screen show or hide the on-screen keyboard. For the demo page.
 }, window.MUSIC6000 || {});
 
 /* Storage that never throws: private windows and locked-down browsers fall back to memory. */
@@ -183,14 +186,24 @@ const unlinked = () => fault(new MusicError('NOT_LINKED'));
 /* ═════════ Power ═════════ */
 const tubeEl = $('tube'), deck = $('deck');
 
+/* What the tube shows while the terminal rests: a turning block with a letter on each side. */
+const Saver = createSaver({
+  letters: norm(String(CFG.logoLetters || 'LE')).replace(/[^A-Z0-9]/g, '').slice(0, 2) || 'LE',
+  name: norm(String(CFG.logoName || '')).slice(0, 24),
+  still: isReduced(),
+});
+
 function standby() {
-  if (tubeEl.dataset.power === 'on') Sound.powerDown();
+  /* Going to rest from a working screen: the tube clunks off and the picture tears briefly as it changes. */
+  if (tubeEl.dataset.power === 'on') { Sound.powerDown(); glitch(450); }
   leavePick();
   S.mode = 'standby'; S.busy = false; S.confirm = null;
   tubeEl.dataset.power = 'standby';
   lamp('pwr', 'warn');
-  T.lines = [cells(''), cells('AUDIO CONTROL TERMINAL'), cells('SYSTEM DORMANT.', DIM), cells(''), cells('PRESS ANY KEY TO WAKE.')];
+  T.lines = [];
   T.input = null; T.head = false;
+  setScene(Saver.render, 24);
+  logLine('STANDING BY. PRESS ANY KEY TO WAKE.');
   sync();
   refreshStatus(true);
 }
@@ -205,16 +218,23 @@ function restNow() { try { if (wakeLock) wakeLock.release(); } catch (e) { /* al
 async function wake() {
   if (S.mode !== 'standby') return;
   S.mode = 'boot'; S.busy = true; S.lastKey = Date.now();
+  /* The picture loses its horizontal hold as the tube changes over, from the moment of the key
+     press. The saver breaks up first, then the terminal's own screen arrives and its first lines
+     are written through the last of the interference. */
+  glitch(1500);
   await Promise.race([Sound.start(), sleep(300)]);
   for (let i = 0; i < 8 && !Sound.running; i++) await sleep(40);
   Sound.power(); Sound.humOn();
+  /* Let the saver be seen breaking up for a moment before the screen changes over. */
+  for (let i = 0; i < 40 && !isReduced() && glitchShownFor() < 300; i++) await sleep(20);
   tubeEl.dataset.power = 'on';
   lamp('pwr', 'go');
+  setScene(null);
   T.lines = []; T.input = null;
   sync();
   refreshStatus(true);
   stayAwake();
-  await sleep(isReduced() ? 80 : 950);
+  await sleep(isReduced() ? 80 : 320);
   S.mode = 'command';
   turn(bootSequence);
 }
@@ -403,6 +423,13 @@ async function handle(raw) {
       restNow();
       standby();
       return;
+    case 'LOGO':
+      /* Straight to the screen saver. Unlike GOOD NIGHT, the music carries on. */
+      await say('STANDING BY.');
+      await sleep(400);
+      restNow();
+      standby();
+      return;
     case 'LINK': {
       if (Music.kind === 'demo') {
         await say('THIS IS A DEMO UNIT.', { a: ALERT });
@@ -472,12 +499,12 @@ async function helpMore() {
   if (T.rows < 10) {
     await say('MORE COMMANDS', { a: DIM });
     await say(' SPEAKER  SOUND  VOICE  CLEAR  TEST', { cps: 150, gap: 30 });
-    await say(' LINK  UNLINK  GOOD NIGHT', { cps: 150, gap: 30 });
+    await say(' LOGO  LINK  UNLINK  GOOD NIGHT', { cps: 150, gap: 30 });
     return;
   }
   await table('MORE COMMANDS', [
     ['SPEAKER', 'CHOOSE WHERE MUSIC PLAYS'], ['SOUND', 'TERMINAL SOUND ON OR OFF'], ['VOICE', 'SWAP SOUND SET, 1 OR 2'], ['CLEAR', 'WIPE THE SCREEN'],
-    ['TEST', 'CHECK SCREEN AND SOUND'], ['LINK', 'CONNECT SPOTIFY'], ['UNLINK', 'DISCONNECT SPOTIFY'],
+    ['TEST', 'CHECK SCREEN AND SOUND'], ['LOGO', 'SHOW THE SCREEN SAVER'], ['LINK', 'CONNECT SPOTIFY'], ['UNLINK', 'DISCONNECT SPOTIFY'],
   ]);
   await say('GOOD NIGHT PUTS ME TO SLEEP.', { a: DIM });
 }
@@ -800,8 +827,6 @@ window.addEventListener('pointercancel', lift);
 function showDeck(on) {
   if (on) buildDeck();
   deck.hidden = !on;
-  const b = $('keys');
-  if (b) b.setAttribute('aria-pressed', on ? 'true' : 'false');
 }
 
 /* Fewer, larger characters when the tube has the whole screen; more when it shares it with keys. */
@@ -817,10 +842,18 @@ if (store.getItem('music6000.voice') === '2') Sound.voice = 2;
 const packUrl = packAddress(CFG.soundPack);
 if (packUrl) Sound.usePack(packUrl, (u) => window.fetch(u));
 showDeck(!!CFG.screenKeys);
-const keysButton = $('keys');
-if (keysButton) {
-  keysButton.hidden = !CFG.keysToggle;
-  keysButton.addEventListener('click', () => { showDeck(deck.hidden); keysButton.blur(); });
+/* On the demo page only, for anyone trying it without a keyboard: the first touch of a finger on
+   the screen brings the on-screen keyboard up, and three quick taps put it away or bring it back.
+   Nothing is drawn on the tube for it. */
+if (CFG.keysToggle) {
+  let taps = [], offered = false;
+  tubeEl.addEventListener('pointerup', (e) => {
+    const now = Date.now();
+    taps = taps.filter((at) => now - at < 700);
+    taps.push(now);
+    if (taps.length >= 3) { taps = []; offered = true; showDeck(deck.hidden); }
+    else if (e.pointerType === 'touch' && !offered) { offered = true; showDeck(true); }
+  });
 }
 initTube({ stage: $('stage'), core: $('crt-core'), bloom: $('crt-bloom'), rast: $('crt-raster'), log: $('sr-log') }, wantColumns);
 standby();
