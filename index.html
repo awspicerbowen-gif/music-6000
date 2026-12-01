@@ -2,8 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<!-- What this page may load and talk to: its own files (the sound recordings among them), and Spotify. Nothing else, and no inline script. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self' https://api.spotify.com https://accounts.spotify.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+<!-- What this page may load and talk to: its own files (the sound recordings among them), and Spotify. Nothing else, and no inline script.
+     sdk.scdn.co is Spotify's own address for its in-page player: one script and one hidden frame, fetched only when playHere is on in config.js. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://sdk.scdn.co; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self' https://api.spotify.com https://accounts.spotify.com; frame-src https://sdk.scdn.co; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types music6000-player">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <title>MU/SIC 6000</title>

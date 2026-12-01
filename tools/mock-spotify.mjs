@@ -69,7 +69,7 @@ const trackObject = (t) => ({
 export function createMock({ clientId, redirectUris }) {
   const st = {
     log: [],                         // every request: { method, path, query, body }
-    codes: new Map(), access: new Set(), refresh: new Set(), n: 0,
+    codes: new Map(), access: new Set(), refresh: new Set(), allowed: new Map(), n: 0,
     devices: [
       { id: 'kitchen', name: 'Kitchen Echo', type: 'Speaker', volume_percent: 40 },
       { id: 'playroom', name: 'Playroom', type: 'Speaker', volume_percent: 50 },
@@ -101,11 +101,12 @@ export function createMock({ clientId, redirectUris }) {
       }
       const refresh = 'refresh-' + (++st.n);
       st.refresh.add(refresh);
+      st.allowed.set(refresh, code.scope);
       return send(res, 200, { access_token: issue(), token_type: 'Bearer', scope: code.scope, expires_in: 3600, refresh_token: refresh });
     }
     if (form.grant_type === 'refresh_token') {
       if (!st.refresh.has(form.refresh_token)) return send(res, 400, { error: 'invalid_grant', error_description: 'Refresh token revoked' });
-      return send(res, 200, { access_token: issue(), token_type: 'Bearer', scope: 'x', expires_in: 3600 });   // no new refresh token: the old one stays good
+      return send(res, 200, { access_token: issue(), token_type: 'Bearer', scope: st.allowed.get(form.refresh_token) || '', expires_in: 3600 });   // no new refresh token: the old one stays good
     }
     return send(res, 400, { error: 'unsupported_grant_type' });
   }

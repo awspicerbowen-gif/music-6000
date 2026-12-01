@@ -10,6 +10,7 @@ import { createSaver } from './saver.js';
 import { parse, nearest } from './commands.js';
 import { createDemo } from './music-demo.js';
 import { createSpotify, MusicError } from './spotify.js';
+import { createPlayer, loadPlayerKit, KIT_URL } from './player.js';
 import { packAddress } from './pack.js';
 
 const $ = (id) => document.getElementById(id);
@@ -20,6 +21,7 @@ const CFG = Object.assign({
   redirectUri: '',         // Leave empty to use the address the app is opened at.
   market: '',              // Two-letter country, e.g. 'GB'. Empty uses the account's own.
   blockExplicit: true,     // Leave out songs Spotify marks as explicit.
+  playHere: false,         // Play the music out of this screen itself, using Spotify's in-page player.
   maxVolume: 9,            // Loudest the VOLUME command will go, 0 to 9.
   keyClicks: true,         // Key sounds when typing.
   soundPack: '',           // Where the recorded sounds are, e.g. 'sounds/pack.json'. Empty: all synthesised.
@@ -52,14 +54,28 @@ const framed = (() => { try { return window.top !== window.self; } catch (e) { r
 const onLoopback = location.hostname === '127.0.0.1' || location.hostname === '[::1]';
 const SPOTIFY = { authBase: 'https://accounts.spotify.com', apiBase: 'https://api.spotify.com/v1' };
 const redirectUri = CFG.redirectUri || (location.origin + location.pathname.replace(/index\.html$/, ''));
+/* This screen as a speaker, when `playHere` is on. Made just below, once there is a link for it to use. */
+let Player = null;
 const Music = CFG.clientId && !framed
   ? createSpotify({
     clientId: String(CFG.clientId), redirectUri, market: CFG.market, blockExplicit: CFG.blockExplicit !== false,
     authBase: onLoopback && CFG.authBase ? CFG.authBase : SPOTIFY.authBase,
     apiBase: onLoopback && CFG.apiBase ? CFG.apiBase : SPOTIFY.apiBase,
     storage: store, fetch: (...args) => window.fetch(...args), crypto: window.crypto,
+    playHere: !!CFG.playHere,
+    here: () => (Player && Player.ready ? { id: Player.deviceId, name: Player.name } : null),
   })
   : createDemo();
+/* Spotify's player is fetched from Spotify's own address. Like the addresses above, that can be
+   swapped for a stand-in only when the page is served from this machine, which is how it is tested. */
+if (Music.kind === 'spotify' && CFG.playHere) {
+  const kitUrl = onLoopback && CFG.sdkUrl ? String(CFG.sdkUrl) : KIT_URL;
+  Player = createPlayer({ name: NAME, getToken: () => Music.token(), loadKit: () => loadPlayerKit(window, kitUrl) });
+}
+/* Can this screen be the speaker right now? It has to be linked, with a login that may stream. */
+const playsHere = () => !!Player && Music.linked() && Music.canStream();
+/* Is music coming out of this screen at this moment? */
+const soundingHere = () => !!Player && Player.ready && P.playing && !!P.device && P.device.id === Player.deviceId;
 
 /* If this page load is Spotify sending the operator back from its login, finish the link. */
 let linkNote = null;
@@ -72,6 +88,11 @@ const arrival = (async () => {
     try { history.replaceState(null, '', location.pathname); } catch (e) { /* cosmetic */ }
   } catch (err) { linkNote = { status: 'failed', detail: String((err && err.message) || err) }; }
 })();
+/* When this screen is the speaker, the page's sound is the music itself, and the device is told so
+   before the first sound is made. Otherwise the terminal's sounds sit beside whatever else is playing. */
+const chooseSession = () => { Sound.session = playsHere() ? 'playback' : 'ambient'; };
+chooseSession();
+arrival.then(chooseSession);
 
 /* The terminal's reading of what is playing. `pos` was true at time `at`. */
 const P = { track: null, playing: false, pos: 0, at: Date.now(), volume: null, device: null };
@@ -118,6 +139,7 @@ function refreshStatus(force) {
 }
 
 function sync() {
+  lamp('here', !Player ? 'off' : Player.ready ? 'go' : 'warn');
   lamp('play', P.playing ? 'go' : 'off');
   lamp('link', Music.kind === 'spotify' && Music.linked() ? 'go' : 'warn');
   lamp('snd', Sound.on ? 'go' : 'off');
@@ -137,7 +159,9 @@ function applyState(st) {
 
 /* The regular look at what is playing. A reading that a command has since overtaken is dropped. */
 async function pull() {
-  if (S.mode === 'standby' || S.mode === 'boot' || document.hidden || !Music.linked()) return;
+  /* At rest nothing is asked of Spotify, unless this screen is the speaker: then the terminal has to
+     know when the music stops, so that it can let the screen sleep. */
+  if ((S.mode === 'standby' && !(Player && Player.ready)) || S.mode === 'boot' || document.hidden || !Music.linked()) return;
   const epoch = S.epoch;
   S.lastPull = Date.now();
   try { const st = await Music.state(); if (epoch === S.epoch) applyState(st); }
@@ -208,12 +232,17 @@ function standby() {
   refreshStatus(true);
 }
 
+/* The device is asked not to dim while the terminal is awake. At rest it may sleep, except while
+   music is coming out of this screen: a sleeping device would stop the song. */
 let wakeLock = null;
 async function stayAwake() {
-  if (!CFG.keepAwake || !navigator.wakeLock || S.mode === 'standby') return;
+  if (!CFG.keepAwake || !navigator.wakeLock || (wakeLock && !wakeLock.released)) return;
+  if (S.mode === 'standby' && !soundingHere()) return;
   try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) { wakeLock = null; }
 }
 function restNow() { try { if (wakeLock) wakeLock.release(); } catch (e) { /* already gone */ } wakeLock = null; }
+/* Going to rest: let the screen sleep, unless it is the one playing. */
+function restUnlessPlaying() { if (!soundingHere()) restNow(); }
 
 async function wake() {
   if (S.mode !== 'standby') return;
@@ -225,6 +254,8 @@ async function wake() {
   await Promise.race([Sound.start(), sleep(300)]);
   for (let i = 0; i < 8 && !Sound.running; i++) await sleep(40);
   Sound.power(); Sound.humOn();
+  /* If this screen is to be the speaker, start making it one now; start-up reports how it went. */
+  if (playsHere()) Player.start();
   /* Let the saver be seen breaking up for a moment before the screen changes over. */
   for (let i = 0; i < 40 && !isReduced() && glitchShownFor() < 300; i++) await sleep(20);
   tubeEl.dataset.power = 'on';
@@ -238,6 +269,15 @@ async function wake() {
   S.mode = 'command';
   turn(bootSequence);
 }
+
+/* Why this screen could not be made a speaker, in the machine's words. Music can still be sent to
+   any other speaker. */
+const HERE_FAULTS = {
+  CANNOT: 'THIS SCREEN CANNOT PLAY MUSIC ITSELF.',
+  LINK: 'TYPE UNLINK, THEN LINK, TO CONNECT IT AGAIN.',
+  PREMIUM: 'SPOTIFY PREMIUM IS NEEDED FOR THAT.',
+  SLOW: 'STILL CONNECTING. TRY PLAY IN A MOMENT.',
+};
 
 /* Is the archive really there? Checked for real, not for show. */
 async function linkState() {
@@ -264,6 +304,20 @@ async function bootSequence() {
   await say([['SOUND ......... ', DIM], Sound.on ? ['OK', N] : ['OFF', ALERT]], { gap: 110 });
   const link = await linkState();
   await say([['ARCHIVE ....... ', DIM], [link.label, link.ok ? N : ALERT]], { gap: 160 });
+  /* With playHere on: is this screen ready to be the speaker? */
+  let speakerNote = null;
+  if (Player && link.ok) {
+    if (!Music.canStream()) {
+      await say([['SPEAKER ....... ', DIM], ['NEEDS A NEW LINK', ALERT]], { gap: 110 });
+      speakerNote = 'TYPE LINK TO LET THIS SCREEN PLAY MUSIC.';
+    } else if (await Player.start(5000)) {
+      await say([['SPEAKER ....... ', DIM], ['THIS SCREEN', N]], { gap: 110 });
+    } else {
+      await say([['SPEAKER ....... ', DIM], ['NOT READY', ALERT]], { gap: 110 });
+      speakerNote = HERE_FAULTS[Player.error] || HERE_FAULTS.SLOW;
+    }
+    sync();
+  }
   await say('');
   await say(greeting + ', CREW.');
   if (linkNote) {
@@ -276,6 +330,7 @@ async function bootSequence() {
       if (note.status === 'failed' && note.detail) await say(String(note.detail).slice(0, 70), { a: DIM });
     }
   }
+  if (speakerNote) await say(speakerNote);
   if (link.hint) await say(link.hint);
   else await say('TYPE HELP TO SEE COMMANDS.', { a: DIM });
   if (Sound.on && !Sound.running) await say('SOUND IS LOCKED. TAP THE SCREEN ONCE.', { a: DIM });
@@ -435,14 +490,14 @@ async function handle(raw) {
       if (P.playing) {
         try { await Music.pause(); P.pos = posNow(); P.playing = false; S.epoch++; } catch (e) { /* the music can stay on */ }
       }
-      restNow();
+      restUnlessPlaying();
       standby();
       return;
     case 'LOGO':
       /* Straight to the screen saver. Unlike GOOD NIGHT, the music carries on. */
       await say('STANDING BY.');
       await sleep(400);
-      restNow();
+      restUnlessPlaying();
       standby();
       return;
     case 'LINK': {
@@ -451,7 +506,9 @@ async function handle(raw) {
         await say('PUT A CLIENT ID IN CONFIG.JS. SEE THE README.');
         return;
       }
-      if (Music.linked()) { await say('ALREADY LINKED.'); return; }
+      /* Linked already, unless this screen is to be the speaker and the link was made before it could be:
+         then logging in again is how it gets the permission to play. */
+      if (Music.linked() && !(Player && !Music.canStream())) { await say('ALREADY LINKED.'); return; }
       if (!Music.canLogin()) {
         Sound.error();
         await say('LINK NEEDS A SECURE ADDRESS.', { a: ALERT });
@@ -468,6 +525,7 @@ async function handle(raw) {
       if (Music.kind === 'demo' || !Music.linked()) { await say('NOTHING IS LINKED.'); return; }
       S.mode = 'confirm';
       S.confirm = async () => {
+        if (Player) Player.stop();
         Music.unlink();
         P.track = null; P.playing = false; P.volume = null; P.device = null; S.epoch++;
         sync();
@@ -783,7 +841,7 @@ async function speaker() {
   await say('SPEAKERS', { a: DIM });
   await offer(
     list,
-    (d, i) => [numberCell(i, list.length), [' ' + clip(d.name, Math.max(8, T.cols - 16)) + ' ', N], [d.chosen ? 'CHOSEN' : d.active ? 'PLAYING' : '', DIM]],
+    (d, i) => [numberCell(i, list.length), [' ' + clip(d.name, Math.max(8, T.cols - 18)) + ' ', N], [d.here ? 'THIS SCREEN' : d.chosen ? 'CHOSEN' : d.active ? 'PLAYING' : '', DIM]],
     'TYPE THE NUMBER OF THE SPEAKER.',
     async (d) => {
       if (!(await attempt(() => Music.useSpeaker(d))).ok) return;
@@ -830,6 +888,9 @@ const keyEl = {};
 
 function press(k) {
   S.lastKey = Date.now();
+  /* A key press is the moment a tablet will let sound begin. If this screen is the speaker, tell its
+     player so, here and now, before anything is asked of Spotify. */
+  if (Player && (k === 'ENTER' || Player.blocked || S.mode === 'standby')) Player.activate();
   if (S.mode === 'standby') { wake(); return; }
   if (CFG.keyClicks && k !== 'UP' && k !== 'DOWN') Sound.key(k === ' ' || k === 'ENTER');
   if (S.busy || !T.input) return;
@@ -887,7 +948,7 @@ window.addEventListener('keydown', (e) => {
 /* Any key release or touch is another chance to unlock sound, should the browser have held it back. */
 window.addEventListener('keyup', () => { Sound.start(); });
 window.addEventListener('touchend', () => { Sound.start(); }, { passive: true });
-window.addEventListener('click', () => { Sound.start(); });
+window.addEventListener('click', () => { Sound.start(); if (Player) Player.activate(); });
 tubeEl.addEventListener('click', () => { if (S.mode === 'standby') wake(); });
 
 /* The on-screen keyboard is a fallback for when no keyboard is connected. Built only if asked for. */
@@ -980,6 +1041,14 @@ setInterval(() => {
 setInterval(pull, Music.pollMs);
 setInterval(() => {
   const limit = Number(CFG.sleepAfterMinutes) * 60000;
-  if (limit > 0 && S.mode !== 'standby' && S.mode !== 'boot' && !S.busy && Date.now() - S.lastKey > limit) { restNow(); standby(); }
+  if (limit > 0 && S.mode !== 'standby' && S.mode !== 'boot' && !S.busy && Date.now() - S.lastKey > limit) { restUnlessPlaying(); standby(); }
+  /* At rest with the music over: the screen no longer needs holding awake. */
+  if (S.mode === 'standby' && wakeLock && !soundingHere()) restNow();
 }, 15000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { stayAwake(); pull(); } });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  /* Back in view. The device may have dropped this screen's connection to Spotify while it slept. */
+  if (playsHere() && S.mode !== 'standby') Player.start();
+  stayAwake();
+  pull();
+});

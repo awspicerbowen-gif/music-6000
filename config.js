@@ -13,6 +13,12 @@ window.MUSIC6000 = {
   /* Leave out songs Spotify marks as explicit. */
   blockExplicit: true,
 
+  /* Play the music out of this screen itself, with nothing else running. This loads Spotify's own
+     in-page player and asks for wider permission at login: see "Security" in the README.
+     Off: the terminal is a remote control, and the music comes out of a speaker or the Spotify app.
+     After turning it on, type LINK once more on each device. */
+  playHere: true,
+
   /* Loudest the VOLUME command will go, 0 to 9. */
   maxVolume: 9,
 

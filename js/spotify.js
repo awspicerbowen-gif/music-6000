@@ -18,7 +18,11 @@
      GET  /me/player/queue
      PUT  /me/player/volume?volume_percent
      PUT  /me/player                          move the music to another speaker (body {device_ids:[id]})
-   Playback control only works on a Spotify Premium account. */
+   Playback control only works on a Spotify Premium account.
+
+   With `playHere` on, the terminal is also a speaker (see player.js). That needs three more
+   permissions at login, which Spotify's own player insists on: to stream, and to read the account's
+   email and subscription. This file never asks Spotify for either of the last two. */
 
 export class MusicError extends Error {
   constructor(code, detail = '') {
@@ -32,6 +36,8 @@ export class MusicError extends Error {
 /* The least the terminal needs: see what is playing and where, and control it. Nothing about the
    account itself (name, email, subscription) is asked for. */
 export const SCOPES = 'user-read-playback-state user-read-currently-playing user-modify-playback-state';
+/* Asked for as well, only when this screen is to play the music itself. */
+export const PLAYER_SCOPES = 'streaming user-read-email user-read-private';
 
 const TOKENS = 'music6000.tokens', PKCE = 'music6000.pkce', SPEAKER = 'music6000.speaker';
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
@@ -48,7 +54,10 @@ export function createSpotify(opts) {
     clientId, redirectUri, storage, market = '', blockExplicit = true,
     authBase = 'https://accounts.spotify.com', apiBase = 'https://api.spotify.com/v1',
     now = () => Date.now(),
+    playHere = false,                 // this screen is to be a speaker: ask for the permissions that needs
+    here = null,                      // () => { id, name } while this screen is ready to play, else null
   } = opts;
+  const scope = playHere ? SCOPES + ' ' + PLAYER_SCOPES : SCOPES;
   const fetchFn = opts.fetch, cryptoObj = opts.crypto;
 
   function read(key) { try { return JSON.parse(storage.getItem(key) || 'null'); } catch (e) { return null; } }
@@ -80,7 +89,7 @@ export function createSpotify(opts) {
       client_id: clientId,
       response_type: 'code',
       redirect_uri: redirectUri,
-      scope: SCOPES,
+      scope,
       code_challenge_method: 'S256',
       code_challenge: b64url(new Uint8Array(digest)),
       state,
@@ -106,15 +115,21 @@ export function createSpotify(opts) {
     return data;
   }
 
-  /* A refresh does not always hand back a new refresh token; when it does not, the old one stays good. */
-  function keep(data) {
+  /* A refresh does not always hand back a new refresh token; when it does not, the old one stays good.
+     What the login was allowed to do is kept too, as Spotify states it. A fresh login starts from
+     nothing; a refresh that does not say keeps what was known. */
+  function keep(data, fresh = false) {
+    const said = typeof data.scope === 'string' ? data.scope.trim() : '';
     tokens = {
       access: data.access_token,
       refresh: data.refresh_token || (tokens && tokens.refresh) || null,
       expires: now() + (Number(data.expires_in) || 3600) * 1000,
+      scope: said || (fresh ? '' : (tokens && tokens.scope) || ''),
     };
     write(TOKENS, tokens);
   }
+  /* May this login send music to a player in this page? Only if Spotify said so when it was made. */
+  const canStream = () => !!tokens && typeof tokens.scope === 'string' && tokens.scope.split(/\s+/).includes('streaming');
 
   /* Call on every page load with location.search. Says what, if anything, came back from Spotify. */
   async function finishLogin(search) {
@@ -133,7 +148,7 @@ export function createSpotify(opts) {
         redirect_uri: redirectUri,
         client_id: clientId,
         code_verifier: saved.verifier,
-      }));
+      }), true);
       return { status: 'linked' };
     } catch (err) {
       return { status: 'failed', detail: err.detail || err.code || 'unknown' };
@@ -147,7 +162,7 @@ export function createSpotify(opts) {
     if (!tokens || !tokens.refresh) { unlink(); return Promise.reject(new MusicError('NOT_LINKED')); }
     if (!refreshing) {
       refreshing = tokenRequest({ grant_type: 'refresh_token', refresh_token: tokens.refresh, client_id: clientId })
-        .then(keep, (err) => { if (err.code === 'NOT_LINKED') unlink(); throw err; })
+        .then((data) => keep(data), (err) => { if (err.code === 'NOT_LINKED') unlink(); throw err; })
         .finally(() => { refreshing = null; });
     }
     return refreshing;
@@ -284,24 +299,35 @@ export function createSpotify(opts) {
     return out;
   }
 
+  /* This screen, if it is a speaker and ready to play right now. */
+  const thisScreen = () => {
+    const mine = typeof here === 'function' ? here() : null;
+    return mine && typeof mine.id === 'string' && mine.id ? mine : null;
+  };
+
   async function speakers() {
     const data = await api('GET', '/me/player/devices');
-    const chosen = read(SPEAKER);
+    const chosen = read(SPEAKER), mine = thisScreen();
     return ((data && data.devices) || []).filter((d) => d && d.id && !d.is_restricted).map((d) => ({
       id: d.id,
       name: d.name || 'UNNAMED',
       type: d.type || '',
       active: !!d.is_active,
       chosen: !!chosen && (chosen.id === d.id || chosen.name === d.name),
+      here: !!mine && mine.id === d.id,
       supportsVolume: d.supports_volume !== false,
     }));
   }
 
-  /* Where a new song should go: the chosen speaker if it is around, else whatever is playing now,
-     else the only speaker there is. */
+  /* Where a new song should go: the chosen speaker if it is around; else this screen, if it is one;
+     else whatever is playing now; else the only speaker there is. This screen comes before whatever
+     is playing so that a song asked for here does not land on somebody else's speaker. */
   async function target() {
     const list = await speakers();
-    const pick = list.find((d) => d.chosen) || list.find((d) => d.active) || (list.length === 1 ? list[0] : null);
+    const mine = thisScreen();
+    /* Spotify can take a moment to list a player that has only just connected. It is there all the same. */
+    const mineListed = mine && (list.find((d) => d.here) || { id: mine.id, name: mine.name || '', type: 'Computer', active: false, chosen: false, here: true, supportsVolume: true });
+    const pick = list.find((d) => d.chosen) || mineListed || list.find((d) => d.active) || (list.length === 1 ? list[0] : null);
     if (pick) return pick;
     throw new MusicError(list.length ? 'CHOOSE_SPEAKER' : 'NO_SPEAKER');
   }
@@ -378,6 +404,9 @@ export function createSpotify(opts) {
     kind: 'spotify',
     pollMs: 5000,
     linked: () => !!tokens,
+    canStream,
+    /* An access token that is good now, for Spotify's own player and nobody else. */
+    token: () => accessToken(),
     canLogin, loginUrl, finishLogin, unlink,
     search, albums, albumTracks, play, playList, enqueue, pause, resume, next, volume, state, queue, speakers, useSpeaker,
   };

@@ -13,6 +13,31 @@ const SCOPES = 'user-read-playback-state user-read-currently-playing user-modify
 let config = {};
 let mockPort = 0;
 
+/* A stand-in for Spotify's in-page player, for the checks. It answers the calls the terminal makes and
+   keeps count of them. How connecting goes is set by the check: 'ready', 'never', or an error's name. */
+const FAKE_PLAYER = `(() => {
+  const log = window.__fakePlayer = { made: 0, connects: 0, disconnects: 0, activated: 0, resumed: 0, tokens: [], name: '', mode: localStorage.getItem('fakePlayerMode') || 'ready' };
+  class Player {
+    constructor(opts) { this.opts = opts; this.listeners = {}; log.made++; log.name = opts.name; window.__fakePlayerObject = this; }
+    addListener(name, fn) { (this.listeners[name] = this.listeners[name] || []).push(fn); return true; }
+    emit(name, arg) { for (const fn of this.listeners[name] || []) fn(arg); }
+    connect() {
+      log.connects++;
+      return new Promise((done) => this.opts.getOAuthToken((token) => {
+        log.tokens.push(token);
+        if (log.mode === 'ready') { setTimeout(() => this.emit('ready', { device_id: 'thisscreen' }), 60); done(true); }
+        else if (log.mode === 'never') done(true);
+        else { this.emit(log.mode, { message: 'the stand-in says ' + log.mode }); done(false); }
+      }));
+    }
+    disconnect() { log.disconnects++; }
+    activateElement() { log.activated++; return Promise.resolve(); }
+    resume() { log.resumed++; return Promise.resolve(); }
+  }
+  window.Spotify = { Player };
+  if (typeof window.onSpotifyWebPlaybackSDKReady === 'function') window.onSpotifyWebPlaybackSDKReady();
+})();`;
+
 /* Serves the project as it is, with three test-only changes: config.js comes from the scenario,
    app.js gets two lines added that let the test read the terminal's state, and the one line of the
    page's content policy that names Spotify's servers names the stand-in instead. The rest of the
@@ -20,10 +45,11 @@ let mockPort = 0;
 const app = serveProject({
   extra: {
     '/config.js': () => ({ type: 'text/javascript; charset=utf-8', body: 'window.MUSIC6000 = ' + JSON.stringify(config) + ';' }),
+    '/fake-player.js': () => ({ type: 'text/javascript; charset=utf-8', body: FAKE_PLAYER }),
     '/framed.html': () => ({ type: 'text/html; charset=utf-8', body: '<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><title>a page framing the terminal</title><iframe src="/" width="900" height="600"></iframe>' }),
   },
   rewrite: (urlPath, text) => {
-    if (urlPath === '/js/app.js') return text + "\nimport { interferenceNow } from './tube.js';\nwindow.__dbg = { T, S, P, Sound, Music, Saver, glitch, interferenceNow };\n";
+    if (urlPath === '/js/app.js') return text + "\nimport { interferenceNow } from './tube.js';\nwindow.__dbg = { T, S, P, Sound, Music, Saver, Player, glitch, interferenceNow };\n";
     if (urlPath === '/index.html') {
       if (!text.includes(REAL_HOSTS)) throw new Error('index.html no longer limits connections to Spotify');
       return text.replace(REAL_HOSTS, "connect-src 'self' http://127.0.0.1:" + mockPort);
@@ -290,6 +316,128 @@ const scenarios = {
     await says('LINK REMOVED.');
   },
 
+  /* This screen as the speaker, with a stand-in for Spotify's in-page player. Whether real music
+     comes out cannot be checked here: this is everything around it. */
+  async player() {
+    const base = { clientId: 'test-client-id', authBase: `http://127.0.0.1:${mockPort}`, apiBase: `http://127.0.0.1:${mockPort}/v1`, sleepAfterMinutes: 0 };
+    const kit = appUrl + 'fake-player.js';
+    const screen = { id: 'thisscreen', name: 'MU/SIC 6000', type: 'Computer', volume_percent: 100 };
+    const listScreen = (on) => { mock.st.devices = mock.st.devices.filter((d) => d.id !== 'thisscreen'); if (on) mock.st.devices.push(screen); else if (mock.st.activeId === 'thisscreen') mock.st.activeId = null; };
+    const fetched = () => page.requests.filter((u) => u === kit).length;
+    const mark = mock.st.log.length;
+    const since = (method, route) => mock.st.log.slice(mark).filter((r) => r.method === method && r.path === route);
+    const login = async () => {
+      await page.type('link');
+      await page.key('Enter');
+      await waitFor(() => page.js('location.search === "" && document.readyState === "complete" && !!window.__dbg && __dbg.S.mode === "standby" && __dbg.Music.linked()'), 'the return from the login');
+    };
+
+    config = { ...base, playHere: true, sdkUrl: kit };
+    listScreen(false);
+    await page.view(1180, 820, 2, 'dark');
+    await page.goto(appUrl);
+    await dormant();
+    await page.js('localStorage.removeItem("fakePlayerMode"); localStorage.removeItem("music6000.speaker")');
+    if (await page.js('__dbg.Music.linked()')) { await page.key('x'); await ready(); await line('unlink'); await line('yes'); await page.goto(appUrl); await dormant(); }
+    await page.key('x');
+    await ready();
+    check(fetched() === 0 && !(await page.js('"Spotify" in window')), 'until the terminal is linked, Spotify’s player is not fetched');
+    check(!(await transcript()).includes('SPEAKER .......'), 'and start-up says nothing about a speaker');
+    check(await lamp('here') === 'warn', 'the screen is marked as not yet a speaker');
+    await login();
+    const asked = since('GET', '/authorize').pop();
+    check(asked && asked.query.scope === SCOPES + ' streaming user-read-email user-read-private', 'with the switch on, the login asks for the streaming permission too', asked && asked.query.scope);
+
+    listScreen(true);                                   // Spotify lists a player once it has connected
+    await page.key('x');
+    await ready();
+    await says('SPEAKER ....... THIS SCREEN', 'once linked, start-up reports this screen as the speaker');
+    let fake = await page.js('window.__fakePlayer');
+    check(fake && fake.made === 1 && fake.name === 'MU/SIC 6000' && fetched() === 1, 'the player is fetched once and made once, under the terminal’s name', JSON.stringify(fake));
+    check(fake && fake.tokens.length >= 1 && mock.st.access.has(fake.tokens[0]), 'and is handed an access token that Spotify accepts');
+    check(await lamp('here') === 'go', 'the screen is marked as a speaker');
+    check(await page.js('__dbg.Sound.session') === 'playback', 'and the device is told this page is the music player');
+    await page.shot(path.join(shots, 'player-1-this-screen.png'));
+
+    const pressed = fake.activated;
+    await line('play starman');
+    await says('PLAYBACK STARTED.');
+    let sent = since('PUT', '/v1/me/player/play').pop();
+    check(sent && sent.query.device_id === 'thisscreen', 'a song asked for here plays here, with two other speakers idle and nobody asked which', JSON.stringify(sent && sent.query));
+    check(await page.js('__fakePlayer.activated') > pressed, 'the key press that asked for it was passed to the player first');
+    await sleep(1200);
+    await line('status');
+    await says('ON MU/SIC 6000');
+
+    await line('speaker');
+    let t = await transcript();
+    check(/MU\/SIC 6000 +THIS SCREEN/.test(t) && /KITCHEN ECHO/.test(t), 'the speaker list says which one is this screen', t);
+    await line('1');
+    await says('MUSIC WILL PLAY ON KITCHEN ECHO');
+    await line('play starman');
+    sent = since('PUT', '/v1/me/player/play').pop();
+    check(sent && sent.query.device_id === 'kitchen', 'a speaker that was chosen still wins over this screen', JSON.stringify(sent && sent.query));
+    await line('speaker');
+    await line('3');
+    await says('MUSIC WILL PLAY ON MU/SIC 6000');
+    await line('albums newcomer');
+    sent = since('PUT', '/v1/me/player/play').pop();
+    check(sent && sent.query.device_id === 'thisscreen', 'and this screen can be chosen back, for albums as for songs', JSON.stringify(sent && sent.query));
+
+    await page.js('__fakePlayerObject.emit("autoplay_failed", null)');
+    check(await page.js('__dbg.Player.blocked') === true, 'if the browser holds the sound back, the terminal knows');
+    await page.key('a');
+    fake = await page.js('window.__fakePlayer');
+    check(fake.resumed === 1 && await page.js('__dbg.Player.blocked') === false, 'and the next key press starts it', JSON.stringify(fake));
+    await page.key('Escape');
+
+    /* A link made before the switch was on may not stream, and has to be made again. */
+    await page.js('(() => { const t = JSON.parse(localStorage.getItem("music6000.tokens")); delete t.scope; localStorage.setItem("music6000.tokens", JSON.stringify(t)); })()');
+    listScreen(false);
+    const before = fetched();
+    await page.goto(appUrl);
+    await wakeUp();
+    await says('SPEAKER ....... NEEDS A NEW LINK', 'a link made before the switch was on is told apart');
+    await says('TYPE LINK TO LET THIS SCREEN PLAY MUSIC.');
+    check(fetched() === before, 'and Spotify’s player is not fetched for it');
+    check(await page.js('__dbg.Sound.session') === 'ambient', 'nor is the device told this page is the music player');
+    await line('play starman');
+    await says('MORE THAN ONE SPEAKER FOUND.', 'music can still be sent to the other speakers, as before');
+    await login();
+    listScreen(true);
+    await page.key('x');
+    await ready();
+    await says('SPEAKER ....... THIS SCREEN', 'typing LINK again is enough to make this screen the speaker');
+
+    /* When Spotify's player cannot start, the terminal says why and carries on as a remote control. */
+    listScreen(false);
+    for (const [mode, reason] of [['account_error', 'SPOTIFY PREMIUM IS NEEDED FOR THAT.'], ['initialization_error', 'THIS SCREEN CANNOT PLAY MUSIC ITSELF.'], ['authentication_error', 'TYPE UNLINK, THEN LINK, TO CONNECT IT AGAIN.'], ['never', 'STILL CONNECTING. TRY PLAY IN A MOMENT.']]) {
+      await page.js(`localStorage.setItem("fakePlayerMode", "${mode}")`);
+      await page.goto(appUrl);
+      await wakeUp();
+      t = await transcript();
+      check(t.includes('SPEAKER ....... NOT READY') && t.includes(reason), 'a player that answers ' + mode + ' is explained: ' + reason, t);
+      check(await lamp('here') === 'warn', 'and the screen is not marked as a speaker');
+    }
+    await line('play starman');
+    await says('MORE THAN ONE SPEAKER FOUND.', 'and the terminal still works as a remote control');
+    await page.js('localStorage.removeItem("fakePlayerMode")');
+
+    /* With the switch off, none of this happens, whatever the link may do. */
+    config = { ...base };
+    const quiet = fetched();
+    await page.goto(appUrl);
+    await wakeUp();
+    check(fetched() === quiet && !(await page.js('"Spotify" in window')) && !(await transcript()).includes('SPEAKER .......') && await page.js('__dbg.Player') === null, 'with the switch off, nothing is fetched and nothing is said about a speaker');
+    check(await lamp('here') === 'off' && await page.js('__dbg.Sound.session') === 'ambient', 'and the terminal’s sounds sit beside other music as before');
+    const strangers = [...new Set(page.requests)].filter((u) => !u.startsWith(appUrl) && !u.startsWith(`http://127.0.0.1:${mockPort}/`));
+    check(strangers.length === 0, 'through all of that the page contacted nobody but itself and the stand-ins', strangers.join('\n'));
+    await page.js('localStorage.removeItem("music6000.speaker")');
+    await line('unlink');
+    await line('yes');
+    await says('LINK REMOVED.');
+  },
+
   /* The page's own defences, tried from the inside. */
   async security() {
     config = { clientId: 'test-client-id', authBase: `http://127.0.0.1:${mockPort}`, apiBase: `http://127.0.0.1:${mockPort}/v1`, sleepAfterMinutes: 0 };
@@ -297,9 +445,14 @@ const scenarios = {
     await page.goto(appUrl);
     await wakeUp();
     const policy = await page.js('document.querySelector("meta[http-equiv=Content-Security-Policy]").content');
-    check(/default-src 'none'/.test(policy) && /script-src 'self'(;|$)/.test(policy) && !/unsafe-inline|unsafe-eval|\*|https?:\/\/(?!127\.0\.0\.1)/.test(policy), 'the page carries a strict content policy', policy);
-
+    /* One outside address is named, twice: Spotify's own address for its in-page player, as a script and as a frame. */
+    const rest = policy.replace("script-src 'self' https://sdk.scdn.co;", "script-src 'self';").replace('frame-src https://sdk.scdn.co;', '');
+    check(/default-src 'none'/.test(policy) && rest !== policy && !/sdk\.scdn\.co/.test(rest) && /script-src 'self'(;|$)/.test(rest) && !/unsafe-inline|unsafe-eval|\*|https?:\/\/(?!127\.0\.0\.1)/.test(rest), 'the page carries a strict content policy, with Spotify\u2019s player the one outside address in it', policy);
     const before = page.errors.length;
+    const elsewhere = await page.js(`(() => { try { const s = document.createElement('script'); s.src = 'https://sdk.scdn.co.evil.example/spotify-player.js'; document.head.appendChild(s); return 'added'; } catch (e) { return 'refused'; } })()`);
+    check(elsewhere === 'refused', 'a script from any other address cannot even be added to the page', elsewhere);
+    const forged = await page.js(`(() => { try { window.trustedTypes.createPolicy('anything-else', { createScriptURL: (u) => u, createHTML: (h) => h, createScript: (c) => c }); return 'made'; } catch (e) { return 'refused'; } })()`);
+    check(forged === 'refused', 'and a policy that would vouch for one cannot be made', forged);
     const script = await page.js(`(() => { try { const s = document.createElement('script'); s.textContent = 'window.__injected = 1'; document.head.appendChild(s); } catch (e) { return 'refused'; } return window.__injected ? 'ran' : 'blocked'; })()`);
     check(script !== 'ran', 'a script injected into the page does not run', script);
     const handler = await page.js(`(() => { try { const d = document.createElement('div'); d.setAttribute('onclick', 'window.__clicked = 1'); document.body.appendChild(d); d.click(); d.remove(); } catch (e) { return 'refused'; } return window.__clicked ? 'ran' : 'blocked'; })()`);

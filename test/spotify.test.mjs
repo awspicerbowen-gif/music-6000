@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
-import { createSpotify, MusicError, SCOPES, toPercent, fromPercent } from '../js/spotify.js';
+import { createSpotify, MusicError, SCOPES, PLAYER_SCOPES, toPercent, fromPercent } from '../js/spotify.js';
 
 function memoryStorage(seed = {}) {
   const m = new Map(Object.entries(seed));
@@ -529,5 +529,85 @@ test('an album that has gone is a fault of the archive, not a missing speaker', 
   const { sp } = make({ seed: LINKED, handler: gone });
   await assert.rejects(sp.albumTracks({ id: 'abc123' }), (err) => err instanceof MusicError && err.code === 'FAULT');
   await assert.rejects(sp.next(), (err) => err instanceof MusicError && err.code === 'NO_SPEAKER', 'from the player it still means no speaker');
+});
+
+/* ── This screen as a speaker ── */
+test('the login asks for streaming only when this screen is to play the music', async () => {
+  const plain = make();
+  assert.equal(new URL(await plain.sp.loginUrl()).searchParams.get('scope'), SCOPES);
+  const here = make({ extra: { playHere: true } });
+  assert.equal(new URL(await here.sp.loginUrl()).searchParams.get('scope'), SCOPES + ' ' + PLAYER_SCOPES);
+  assert.deepEqual(PLAYER_SCOPES.split(' '), ['streaming', 'user-read-email', 'user-read-private']);
+});
+
+test('what Spotify allowed at login is remembered, and decides whether this screen may play', async () => {
+  const reply = (scope) => json({ access_token: 'AT-NEW', token_type: 'Bearer', expires_in: 3600, refresh_token: 'RT-NEW', ...(scope === undefined ? {} : { scope }) });
+  const linkWith = async (scope) => {
+    const made = make({ extra: { playHere: true }, handler: () => reply(scope) });
+    const state = new URL(await made.sp.loginUrl()).searchParams.get('state');
+    assert.deepEqual(await made.sp.finishLogin('?code=abc&state=' + state), { status: 'linked' });
+    return made;
+  };
+  const full = await linkWith(SCOPES + ' ' + PLAYER_SCOPES);
+  assert.equal(full.sp.canStream(), true);
+  assert.equal(JSON.parse(full.storage.dump()['music6000.tokens']).scope, SCOPES + ' ' + PLAYER_SCOPES);
+  assert.equal((await linkWith(SCOPES)).sp.canStream(), false, 'a login without the streaming permission may not');
+  assert.equal((await linkWith(undefined)).sp.canStream(), false, 'nor one where Spotify did not say');
+  assert.equal((await linkWith('user-streaming-almost streamingx')).sp.canStream(), false, 'a near miss is not the permission');
+
+  const old = make({ seed: LINKED, extra: { playHere: true } });
+  assert.equal(old.sp.linked(), true);
+  assert.equal(old.sp.canStream(), false, 'a link made before the switch was on has to be made again');
+  assert.equal(make().sp.canStream(), false, 'and with no link there is nothing to ask');
+});
+
+test('a fresh login does not inherit what an older one was allowed', async () => {
+  const seed = { 'music6000.tokens': JSON.stringify({ access: 'AT-1', refresh: 'RT-1', expires: 10_000_000, scope: SCOPES + ' ' + PLAYER_SCOPES }) };
+  const made = make({ seed, handler: () => json({ access_token: 'AT-2', expires_in: 3600, refresh_token: 'RT-2' }) });
+  assert.equal(made.sp.canStream(), true);
+  const state = new URL(await made.sp.loginUrl()).searchParams.get('state');
+  await made.sp.finishLogin('?code=abc&state=' + state);
+  assert.equal(made.sp.canStream(), false);
+});
+
+test('a renewed token keeps its permissions unless Spotify says otherwise', async () => {
+  const seed = (scope) => ({ 'music6000.tokens': JSON.stringify({ access: 'AT-OLD', refresh: 'RT-1', expires: 1_000_000 + 30_000, scope }) });
+  const silent = make({ seed: seed('streaming user-read-playback-state'), handler: (c) => (c.path === '/api/token' ? json({ access_token: 'AT-2', expires_in: 3600 }) : json({ devices: [] })) });
+  assert.equal(await silent.sp.token(), 'AT-2', 'a token close to running out is renewed before it is handed over');
+  assert.equal(silent.sp.canStream(), true);
+  const narrowed = make({ seed: seed('streaming user-read-playback-state'), handler: () => json({ access_token: 'AT-3', expires_in: 3600, scope: 'user-read-playback-state' }) });
+  await narrowed.sp.token();
+  assert.equal(narrowed.sp.canStream(), false, 'Spotify’s word is taken when it gives it');
+  const fresh = make({ seed: LINKED });
+  assert.equal(await fresh.sp.token(), 'AT-1', 'a token that is still good is handed over as it is');
+  assert.equal(fresh.fetch.calls.length, 0);
+  await assert.rejects(make().sp.token(), (err) => err instanceof MusicError && err.code === 'NOT_LINKED');
+});
+
+test('a song asked for here plays here, unless another speaker was chosen', async () => {
+  const kitchen = device('k', 'Kitchen', { is_active: true }), hall = device('h', 'Hall'), screen = device('me-1', 'MU/SIC 6000', { type: 'Computer' });
+  const sentTo = async ({ devices, here, seed = LINKED }) => {
+    const made = make({ seed, extra: { playHere: true, here }, handler: (c) => (c.path === '/v1/me/player/devices' ? json({ devices }) : empty()) });
+    const where = await made.sp.play({ uri: 'spotify:track:abc' });
+    return [where.id, made.fetch.calls[made.fetch.calls.length - 1].query.device_id];
+  };
+  const here = () => ({ id: 'me-1', name: 'MU/SIC 6000' });
+  assert.deepEqual(await sentTo({ devices: [kitchen, hall, screen], here }), ['me-1', 'me-1'], 'this screen comes before the speaker that is playing');
+  assert.deepEqual(await sentTo({ devices: [kitchen, hall], here }), ['me-1', 'me-1'], 'even before Spotify has listed it');
+  assert.deepEqual(await sentTo({ devices: [], here }), ['me-1', 'me-1'], 'and when it is the only speaker there is');
+  const chose = { ...LINKED, 'music6000.speaker': JSON.stringify({ id: 'h', name: 'Hall' }) };
+  assert.deepEqual(await sentTo({ devices: [kitchen, hall, screen], here, seed: chose }), ['h', 'h'], 'a speaker that was chosen still wins');
+  assert.deepEqual(await sentTo({ devices: [kitchen, hall, screen], here: () => null }), ['k', 'k'], 'when this screen is not ready, things are as they were');
+  assert.deepEqual(await sentTo({ devices: [kitchen, hall, screen], here: () => ({ id: '', name: 'x' }) }), ['k', 'k'], 'and a player with no id is not a speaker');
+  const picked = { ...LINKED, 'music6000.speaker': JSON.stringify({ id: 'old-id', name: 'MU/SIC 6000' }) };
+  assert.deepEqual(await sentTo({ devices: [kitchen, screen], here, seed: picked }), ['me-1', 'me-1'], 'choosing this screen by name survives Spotify giving it a new id');
+});
+
+test('the speaker list says which one is this screen', async () => {
+  const devices = [device('k', 'Kitchen', { is_active: true }), device('me-1', 'MU/SIC 6000', { type: 'Computer' })];
+  const made = make({ seed: LINKED, extra: { here: () => ({ id: 'me-1', name: 'MU/SIC 6000' }) }, handler: () => json({ devices }) });
+  assert.deepEqual((await made.sp.speakers()).map((d) => [d.name, d.here, d.active]), [['Kitchen', false, true], ['MU/SIC 6000', true, false]]);
+  const none = make({ seed: LINKED, handler: () => json({ devices }) });
+  assert.deepEqual((await none.sp.speakers()).map((d) => d.here), [false, false]);
 });
 

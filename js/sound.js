@@ -14,6 +14,7 @@ import { readPack } from './pack.js';
 
 export const Sound = (() => {
   let ac = null, out = null, spk = null, noise = null, hum = null, enabled = true, hushed = false;
+  let session = 'ambient';       // how the device should treat this page's sound: see `start`
   const live = () => !!ac && enabled && ac.state === 'running';
   /* A stepper's handful of tones. Not a tune: the print rattle should sound like a mechanism. */
   const STEP = [98, 110, 110, 123, 147];
@@ -123,8 +124,9 @@ export const Sound = (() => {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return Promise.resolve(false);
       try { ac = new AC(); } catch (e) { ac = null; return Promise.resolve(false); }
-      /* Mix with whatever else is playing on the device instead of pausing it. */
-      try { if (navigator.audioSession) navigator.audioSession.type = 'ambient'; } catch (e) { /* optional */ }
+      /* Usually: mix with whatever else is playing on the device instead of pausing it. When this
+         screen is itself the speaker, the page's sound is the music, and it is told so. */
+      try { if (navigator.audioSession) navigator.audioSession.type = session; } catch (e) { /* optional */ }
       out = ac.createGain();
       out.gain.value = enabled ? 0.9 : 0;
       const lim = ac.createDynamicsCompressor();
@@ -355,6 +357,10 @@ export const Sound = (() => {
     /* Which of the two versions of a sound to use, where the pack has two. */
     get voice() { return voice; },
     set voice(n) { voice = n === 2 ? 2 : 1; },
+    /* 'ambient': beside whatever else the device is playing, and silenced by its mute switch.
+       'playback': the page is the music player. Set before the first key press; it is read once. */
+    get session() { return session; },
+    set session(kind) { session = kind === 'playback' ? 'playback' : 'ambient'; },
     /* What the pack supplied, for the tests and for anyone curious. */
     get pack() { return { name: packName, sounds: Object.keys(pack).sort(), waiting: !!waiting }; },
     /* Resolves when any recordings that were fetched have been made ready. */

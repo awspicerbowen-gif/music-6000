@@ -36,8 +36,10 @@ made here. Nothing is taken from any film or game.
 - **Spotify Premium.** Spotify only lets Premium accounts be controlled this way.
 - **A keyboard connected to the iPad.** Everything is done from the keys. There is an on-screen
   keyboard for emergencies (`screenKeys` in `config.js`), off by default.
-- **Somewhere for the music to come out**: any device that shows up in Spotify's own "Connect to a
-  device" list. A speaker that is always on is the most dependable.
+- **Somewhere for the music to come out.** With `playHere` on in `config.js`, that is the iPad
+  itself: the terminal is its own speaker and nothing else needs to be running. With it off, the
+  terminal is a remote control, and the music comes out of any device in Spotify's own "Connect to
+  a device" list.
 
 ## Setting it up
 
@@ -46,7 +48,7 @@ made here. Nothing is taken from any film or game.
 1. Go to <https://developer.spotify.com/dashboard> and log in with the Spotify account that owns
    the Premium subscription.
 2. **Create app.** Any name and description. Under "Which API/SDKs are you planning to use?" tick
-   **Web API**.
+   **Web API**, and **Web Playback SDK** as well if the music is to come out of the iPad itself.
 3. Under **Redirect URIs** add the address the iPad will open, exactly as written, trailing slash
    included, for example `https://your-name.github.io/music-6000/`. To try it on this Mac as well,
    also add `http://127.0.0.1:8888/`, and take that one out again when you have finished.
@@ -107,7 +109,7 @@ For grown-ups (`HELP 2`):
 
 | Type | To |
 |------|----|
-| `SPEAKER` | Choose which speaker the music plays on. The choice is remembered. |
+| `SPEAKER` | Choose which speaker the music plays on. The choice is remembered. With `playHere` on, the terminal is in the list as `THIS SCREEN`. |
 | `SOUND OFF`, `SOUND ON` | Silence the terminal's own sounds. Remembered. The top line shows `MUTE`. |
 | `VOICE`, `VOICE 1`, `VOICE 2` | Swap between two sets of sounds. Set 1 prints with a teletype and complains with a buzzer; set 2 is electronic. Remembered. |
 | `LINK`, `UNLINK` | Connect or disconnect Spotify. |
@@ -159,6 +161,7 @@ when idle whether the terminal is `READY`, `NOT LINKED` or a `DEMO`, the volume,
 | `clientId` | empty | Your Spotify Client ID. Empty runs a demo unit with 30 pretend songs and no music. |
 | `market` | `'GB'` | Your country, two letters. Spotify uses it to leave out songs that cannot be played there. |
 | `blockExplicit` | `true` | Leaves out songs Spotify marks as explicit, from search results and from albums. Spotify's marking is not perfect. |
+| `playHere` | `true` | The music comes out of this screen itself. `false` makes the terminal a remote control for other speakers. After changing it to `true`, type `LINK` again on each device. |
 | `maxVolume` | `9` | The loudest `VOLUME` will go. It cannot stop someone turning the speaker's own knob. |
 | `keyClicks` | `true` | Key sounds as you type. |
 | `soundPack` | `'sounds/pack.json'` | Where the recorded sounds are. Empty has every sound synthesised instead. |
@@ -178,16 +181,31 @@ server and no secret anywhere in this project.
 **What the page does about it.**
 
 - It may load only its own files and talk only to Spotify. A content policy at the top of
-  `index.html` enforces that in the browser: no code, fonts, images or analytics from anywhere
-  else, no inline script, no building code from text.
+  `index.html` enforces that in the browser: no fonts, images or analytics from anywhere else, no
+  inline script, no building code from text. One piece of outside code is allowed, described next.
 - Nothing from outside is ever turned into HTML or code. Song titles and the address bar are
   drawn on the tube as dots.
 - A login reply is accepted only if it answers a request this terminal made (PKCE and a one-time
   state value). Anything else is thrown away without being sent anywhere.
 - Opened inside another page's frame, it runs as a demo unit and leaves the account alone.
-- It asks Spotify for playback control and nothing more.
+- It asks Spotify for playback control and nothing more, unless `playHere` is on.
 
 `npm test` and `npm run e2e security` check each of these, so a later change cannot quietly undo them.
+
+**What `playHere` costs.** Spotify's Web API carries no sound. For the music to come out of the
+terminal itself, the page has to run Spotify's own in-page player, and that changes two things.
+
+- **The page runs Spotify's code.** One script, and one hidden frame, from `sdk.scdn.co`, Spotify's
+  address for that player. It is fetched only when `playHere` is on and the terminal is linked. It
+  runs with the same reach as the terminal's own code, and Spotify can change it at any time, so the
+  page is trusting Spotify here, which it already does with the account. The content policy allows
+  that one address and no other.
+- **The login is wider.** Spotify's player insists on three more permissions: to stream, and to
+  read the account's email address and its subscription details. The terminal's own code never
+  asks Spotify for the last two, and a test fails if it ever does. But a login taken from the iPad
+  could now be used to read them, as well as to control playback.
+
+Turning `playHere` off and typing `UNLINK` then `LINK` goes back to the narrow login.
 
 **What it depends on, which the code cannot do for you.**
 
@@ -215,9 +233,18 @@ server and no secret anywhere in this project.
   An artist with no albums has their singles listed instead.
 - **What plays after the song they chose** depends on your Spotify settings. With Autoplay on,
   Spotify carries on with similar songs; with it off, the music stops.
-- **Some speakers set their own volume.** The iPad's own Spotify app is one. `VOLUME` says so.
-- **Playing on the iPad itself** works, but only while the Spotify app is open in the background.
-  If it has been closed, the terminal reports no speaker.
+- **Some speakers set their own volume.** An iPad is one: its loudness is set with its own buttons,
+  whichever way it is playing, and `maxVolume` cannot hold those back. `VOLUME` says so.
+- **Playing on the iPad itself, with `playHere` on.** The terminal reports `SPEAKER ....... THIS
+  SCREEN` when it starts up, and songs asked for there play there. The sound comes out of the iPad,
+  or whatever speaker or headphones the iPad is connected to. It lasts only while the terminal is
+  open and the screen is on, so the terminal keeps the iPad awake while music is playing, on the
+  screen saver too, and lets it sleep once the music stops. Locking the iPad or leaving the app
+  stops the music. While it is open, the terminal also appears in Spotify's own apps as a speaker
+  called MU/SIC 6000. If it says `SPEAKER ....... NOT READY`, the line under it says why, and music
+  can still be sent to any other speaker.
+- **Playing on the iPad itself, with `playHere` off,** works only while the Spotify app is open in
+  the background. If it has been closed, the terminal reports no speaker.
 - **Sound.** The terminal's sounds are mixed in with other audio and obey the iPad's mute switch,
   so if it is silent, check that first. Some browsers will not start sound from a key press alone;
   the terminal then says "SOUND IS LOCKED. TAP THE SCREEN ONCE."
@@ -241,6 +268,7 @@ No build step and no dependencies: `index.html` loads the files in `js/` as they
 | `js/commands.js` | Reading a typed line: aliases, near-miss suggestions. |
 | `js/app.js` | What each command does, the keys, standby and wake. |
 | `js/spotify.js` | The Spotify link: login (PKCE, no secret) and the calls used. |
+| `js/player.js` | This screen as a speaker: fetches Spotify's in-page player when `playHere` is on, and looks after it. |
 | `js/music-demo.js` | A pretend music service, used when there is no Client ID. |
 | `style.css` | The tube, and the optional keyboard deck. |
 
@@ -254,4 +282,5 @@ Checks:
 | `npm run pack` | Rebuilds the clips in `sounds/` from the original recordings. Those are large and not kept here: download them into `sounds/src/` from the links in `sounds/CREDITS.md`. Cut points and loudness targets are in `tools/make-pack.mjs`. |
 
 The stand-in Spotify (`tools/mock-spotify.mjs`) follows Spotify's documentation; it has not been
-checked against a real account.
+checked against a real account. Spotify's in-page player is stood in for too, so the checks cover
+everything around it but not whether real music comes out. That can only be heard on a real device.
