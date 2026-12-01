@@ -4,7 +4,7 @@
 
 window.MUSIC6000 = {
   /* From your app at https://developer.spotify.com/dashboard. Leave empty for a demo unit. */
-  clientId: '',
+  clientId: 'd3e8e09eea53455b86f508b38d78e00e',
 
   /* Your country, as two letters. Spotify uses it to leave out songs that cannot be played here.
      The terminal does not ask Spotify for anything about your account, so it has to be told. */
