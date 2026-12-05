@@ -114,6 +114,7 @@ For grown-ups (`HELP 2`):
 | `VOICE`, `VOICE 1`, `VOICE 2` | Swap between two sets of sounds. Set 1 prints with a teletype and complains with a buzzer; set 2 is electronic. Remembered. |
 | `LINK`, `UNLINK` | Connect or disconnect Spotify. |
 | `TEST` | Show every character and play every sound. |
+| `PLAYER` | With `playHere` on: report on this screen as a speaker, including the reason Spotify's player gave if music stopped by itself. |
 | `CLEAR` | Wipe the screen. |
 | `GOOD NIGHT` | Hold the music and go to the screen saver. Any key wakes it. |
 | `LOGO` | Go to the screen saver and leave the music playing. |
@@ -242,7 +243,8 @@ Turning `playHere` off and typing `UNLINK` then `LINK` goes back to the narrow l
   screen saver too, and lets it sleep once the music stops. Locking the iPad or leaving the app
   stops the music. While it is open, the terminal also appears in Spotify's own apps as a speaker
   called MU/SIC 6000. If it says `SPEAKER ....... NOT READY`, the line under it says why, and music
-  can still be sent to any other speaker.
+  can still be sent to any other speaker. If music stops by itself, the top line shows `SPEAKER
+  FAULT` when Spotify's player has given up, and `PLAYER` prints what it said.
 - **Playing on the iPad itself, with `playHere` off,** works only while the Spotify app is open in
   the background. If it has been closed, the terminal reports no speaker.
 - **Sound.** The terminal's sounds are mixed in with other audio and obey the iPad's mute switch,

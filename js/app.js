@@ -74,6 +74,17 @@ if (Music.kind === 'spotify' && CFG.playHere) {
 }
 /* Can this screen be the speaker right now? It has to be linked, with a login that may stream. */
 const playsHere = () => !!Player && Music.linked() && Music.canStream();
+/* Was this screen meant to be the speaker, and has Spotify's player given up? */
+const hereFault = () => playsHere() && Player.state === 'failed';
+/* What the page's own content policy has refused, counted, for the PLAYER report. If Spotify's
+   player ever needs something the policy does not allow, this is where it shows. */
+const refused = { count: 0, last: '' };
+document.addEventListener('securitypolicyviolation', (e) => {
+  let what = String(e.blockedURI || '');
+  try { what = new URL(what).host || what; } catch (err) { /* not an address: 'inline', 'eval' and so on */ }
+  refused.count++;
+  refused.last = (String(e.violatedDirective || '') + ' ' + what).slice(0, 60);
+});
 /* Is music coming out of this screen at this moment? */
 const soundingHere = () => !!Player && Player.ready && P.playing && !!P.device && P.device.id === Player.deviceId;
 
@@ -126,7 +137,7 @@ function refreshStatus(force) {
     brief = mute + (P.playing ? clock(pos) : 'ON HOLD');
     prog = P.track.dur ? Math.min(1, pos / P.track.dur) : null;
   } else {
-    left = NAME + '  ' + (Music.kind === 'demo' ? 'DEMO' : Music.linked() ? 'READY' : 'NOT LINKED');
+    left = NAME + '  ' + (Music.kind === 'demo' ? 'DEMO' : !Music.linked() ? 'NOT LINKED' : hereFault() ? 'SPEAKER FAULT' : 'READY');
     const volume = P.volume == null ? '' : 'VOL ' + P.volume;
     brief = mute + (volume || wallClock());
     right = mute + (volume ? volume + '  ' : '') + wallClock();
@@ -534,6 +545,7 @@ async function handle(raw) {
       await say('REMOVE THE SPOTIFY LINK?', { a: ALERT });
       await say('TYPE YES TO REMOVE IT.', { a: DIM });
       return;
+    case 'PLAYER': return playerReport();
     case 'HELLO': await say('HELLO, CREW.'); return;
     case 'THANK': await say('YOU ARE WELCOME.'); return;
     case 'WHO': await say('I AM ' + NAME + '. I LOOK AFTER THE MUSIC.'); return;
@@ -572,12 +584,13 @@ async function helpMore() {
   if (T.rows < 10) {
     await say('MORE COMMANDS', { a: DIM });
     await say(' SPEAKER  SOUND  VOICE  CLEAR  TEST', { cps: 150, gap: 30 });
-    await say(' LOGO  LINK  UNLINK  GOOD NIGHT', { cps: 150, gap: 30 });
+    await say(' LOGO  LINK  UNLINK  GOOD NIGHT' + (Player ? '  PLAYER' : ''), { cps: 150, gap: 30 });
     return;
   }
   await table('MORE COMMANDS', [
     ['SPEAKER', 'CHOOSE WHERE MUSIC PLAYS'], ['SOUND', 'TERMINAL SOUND ON OR OFF'], ['VOICE', 'SWAP SOUND SET, 1 OR 2'], ['CLEAR', 'WIPE THE SCREEN'],
     ['TEST', 'CHECK SCREEN AND SOUND'], ['LOGO', 'SHOW THE SCREEN SAVER'], ['LINK', 'CONNECT SPOTIFY'], ['UNLINK', 'DISCONNECT SPOTIFY'],
+    ...(Player ? [['PLAYER', 'REPORT ON THIS SPEAKER']] : []),
   ]);
   await say('GOOD NIGHT PUTS ME TO SLEEP.', { a: DIM });
 }
@@ -763,6 +776,7 @@ async function openAlbum(album) {
 async function playRun(tracks, from, album) {
   const run = tracks.slice(from);
   await say([['LOADING ', DIM], [from === 0 ? album.title : run[0].title, N]]);
+  await hereAgain();
   if (!(await attempt(() => Music.playList(run))).ok) return;
   P.track = run[0]; P.playing = true; P.pos = 0; P.at = Date.now();
   changed(); sync();
@@ -770,6 +784,12 @@ async function playRun(tracks, from, album) {
   await say('PLAYBACK STARTED.');
   if (run.length > 1) await say(run.length === 2 ? '1 MORE SONG TO FOLLOW.' : (run.length - 1) + ' MORE SONGS TO FOLLOW.', { a: DIM });
   if (Music.kind === 'demo' && !S.toldDemo) { S.toldDemo = true; await say('DEMO UNIT. NO MUSIC IS SENT.', { a: DIM }); }
+}
+
+/* If this screen is meant to be the speaker and is not one just now (the device slept, the
+   connection dropped, Spotify's player gave up), try once more before the song is sent. */
+async function hereAgain() {
+  if (playsHere() && !Player.ready) { await Player.start(3000); sync(); }
 }
 
 async function commit(track, intent) {
@@ -784,6 +804,7 @@ async function commit(track, intent) {
     return;
   }
   await say([['LOADING ', DIM], [track.title, N]]);
+  await hereAgain();
   if (!(await attempt(() => Music.play(track))).ok) return;
   P.track = track; P.playing = true; P.pos = 0; P.at = Date.now();
   changed(); sync();
@@ -820,6 +841,7 @@ async function status() {
   await freshen();
   if (!P.track) {
     await say('NOTHING IS PLAYING.');
+    if (hereFault()) await say([['THIS SCREEN: ', DIM], [HERE_FAULTS[Player.error] || HERE_FAULTS.CANNOT, ALERT]]);
     await say('TYPE PLAY TO CHOOSE A SONG.', { a: DIM });
     return;
   }
@@ -827,9 +849,49 @@ async function status() {
   if (P.track.artist) await say([['BY ', DIM], [P.track.artist, N]]);
   await say(clock(posNow()) + ' OF ' + clock(P.track.dur) + (P.volume == null ? '' : '   VOLUME ' + P.volume), { a: DIM });
   if (P.device && P.device.name) await say([['ON ', DIM], [P.device.name, N]]);
+  if (hereFault()) await say([['THIS SCREEN: ', DIM], [HERE_FAULTS[Player.error] || HERE_FAULTS.CANNOT, ALERT]]);
   let coming = [];
   try { coming = await withTimeout(Music.queue(), 4000); } catch (e) { coming = []; }
   if (coming.length) await say([['NEXT IN LINE: ', DIM], [coming[0].title, N]]);
+}
+
+/* PLAYER: what this screen, as a speaker, has to say for itself. For when music stops and nobody
+   knows why: the reason Spotify's player gave is kept, and printed here. */
+async function playerReport() {
+  if (!Player) {
+    await say('THIS SCREEN IS NOT SET UP AS A SPEAKER.');
+    await say(Music.kind === 'demo' ? 'A DEMO UNIT PLAYS NO MUSIC.' : 'PLAYHERE IS OFF IN CONFIG.JS.', { a: DIM });
+    return;
+  }
+  const fast = { cps: 150, gap: 30 };
+  const row = (label, text, a = N) => say([[' ' + label.padEnd(10), DIM], [text, a]], fast);
+  await say('PLAYER REPORT', { a: DIM });
+  if (!Music.linked()) await row('LINK', 'NOT LINKED', ALERT);
+  else if (!Music.canStream()) await row('LINK', 'MAY NOT STREAM. TYPE LINK.', ALERT);
+  await row('STATE', Player.ready ? 'READY' : Player.state === 'failed' ? 'FAILED' : Player.state === 'starting' ? 'CONNECTING' : 'OFF', Player.ready ? N : ALERT);
+  if (Player.error) await row('REASON', HERE_FAULTS[Player.error] || Player.error, ALERT);
+  await freshen();
+  await row('MUSIC', !P.track ? 'NOTHING' : (P.playing ? 'PLAYING' : 'ON HOLD') + (P.device && P.device.name ? ' ON ' + P.device.name : ''));
+  await row('HERE', soundingHere() ? 'YES' : 'NO');
+  if (Player.blocked) await row('SOUND', 'HELD BACK. PRESS A KEY.', ALERT);
+  await row('DEVICE', deviceHint());
+  await row('REFUSED', refused.count ? refused.count + ': ' + refused.last : 'NOTHING', refused.count ? ALERT : N);
+  /* The last few things Spotify's player said, oldest first, each timed from the same moment. */
+  const said = Player.report().slice(-6), from = Date.now();
+  if (said.length) {
+    await say(' LATEST FROM SPOTIFY\u2019S PLAYER', { a: DIM });
+    for (const e of said) await say('  ' + ago(e.at, from).padStart(7) + '  ' + e.text, fast);
+  }
+}
+const ago = (at, from) => { const s = Math.max(0, Math.round((from - at) / 1000)); return s < 90 ? s + 'S AGO' : s < 5400 ? Math.round(s / 60) + 'M AGO' : Math.round(s / 3600) + 'H AGO'; };
+/* What kind of device and browser this is, in a few words, from what the browser says of itself. */
+function deviceHint() {
+  const ua = navigator.userAgent || '';
+  const pad = /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  const kind = pad ? 'IPAD' : /iPhone/.test(ua) ? 'IPHONE' : /Android/.test(ua) ? 'ANDROID' : /Macintosh/.test(ua) ? 'MAC' : /Windows/.test(ua) ? 'WINDOWS' : 'OTHER';
+  const browser = /Edg\//.test(ua) ? 'EDGE' : /CriOS|Chrome\//.test(ua) ? 'CHROME' : /FxiOS|Firefox\//.test(ua) ? 'FIREFOX' : /Safari\//.test(ua) ? 'SAFARI' : 'BROWSER';
+  const home = navigator.standalone === true || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+  return kind + ' ' + browser + (home ? ', HOME SCREEN' : '');
 }
 
 async function speaker() {

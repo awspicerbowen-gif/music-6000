@@ -144,6 +144,56 @@ test('with no token to give, Spotify’s player is handed nothing rather than le
   assert.deepEqual(none.fake.made[0].tokens, ['']);
 });
 
+test('what Spotify’s player says is kept, newest last, for the report', async () => {
+  let t = 1000;
+  const { player, fake } = make({}, { now: () => t });
+  assert.deepEqual(player.report(), []);
+  await player.start(200);
+  const p = fake.made[0];
+  const playing = (paused, position, name = 'Starman') => ({ paused, position, track_window: { current_track: { uri: 'spotify:track:' + name, name } } });
+  t = 2000; p.emit('player_state_changed', playing(false, 0));
+  t = 3000; p.emit('player_state_changed', playing(false, 2500));     // the same song, still playing: not worth a line
+  t = 7000; p.emit('player_state_changed', playing(true, 5200));
+  t = 7100; p.emit('playback_error', { message: 'Playback error' });
+  t = 7200; p.emit('account_error', { message: 'This functionality is restricted to premium users only' });
+  t = 8000; p.emit('player_state_changed', null);
+  assert.deepEqual(player.report(), [
+    { at: 1000, text: 'READY' },
+    { at: 2000, text: 'PLAYING AT 00:00 Starman' },
+    { at: 7000, text: 'PAUSED AT 00:05 Starman' },
+    { at: 7100, text: 'PLAYBACK ERROR: Playback error' },
+    { at: 7200, text: 'ACCOUNT REFUSED: This functionality is restricted to premium users only' },
+    { at: 8000, text: 'NOT PLAYING ON THIS SCREEN' },
+  ]);
+  assert.deepEqual([player.state, player.error, player.ready], ['failed', 'PREMIUM', false], 'an account refused part-way stops this screen being a speaker');
+  player.report()[0].text = 'changed by the caller';
+  assert.equal(player.report()[0].text, 'READY', 'the record handed out is a copy');
+});
+
+test('the record stays short: a line said twice running is one line, and old lines drop off', async () => {
+  let t = 0;
+  const { player, fake } = make({}, { now: () => t });
+  await player.start(200);
+  const p = fake.made[0];
+  t = 10; p.emit('not_ready', {});
+  t = 20; p.emit('not_ready', {});
+  assert.deepEqual(player.report().slice(-1), [{ at: 20, text: 'CONNECTION LOST' }]);
+  assert.equal(player.report().length, 2);
+  t = 30; p.emit('autoplay_failed', null);
+  assert.equal(player.report().slice(-1)[0].text, 'SOUND HELD BACK BY THE BROWSER');
+  t = 40; p.emit('initialization_error', { message: 'x'.repeat(300) });
+  assert.equal(player.report().slice(-1)[0].text, 'CANNOT START: ' + 'x'.repeat(80), 'a long message is cut short');
+  t = 50; p.emit('authentication_error', { message: 'Authentication failed' });
+  assert.equal(player.report().slice(-1)[0].text, 'LOGIN REFUSED: Authentication failed');
+  for (let i = 0; i < 30; i++) { t = 100 + i; p.emit('player_state_changed', { paused: i % 2 === 0, position: i * 1000, track_window: { current_track: { uri: 'spotify:track:a', name: 'A'.repeat(90) } } }); }
+  const kept = player.report();
+  assert.equal(kept.length, 12);
+  assert.equal(kept[11].at, 129);
+  assert.ok(kept.every((r) => r.text.length <= 60), 'and a long title is cut short too');
+  p.emit('player_state_changed', { paused: true, position: 61000 });
+  assert.equal(player.report().slice(-1)[0].text, 'PAUSED AT 01:01', 'a state with no song named is still a line');
+});
+
 /* ── Fetching the script ── */
 function fakeWindow({ trusted = true } = {}) {
   const tags = [], policies = [];

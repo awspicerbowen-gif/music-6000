@@ -391,6 +391,28 @@ const scenarios = {
     check(fake.resumed === 1 && await page.js('__dbg.Player.blocked') === false, 'and the next key press starts it', JSON.stringify(fake));
     await page.key('Escape');
 
+    /* Music that stops by itself: Spotify's player says why, and the terminal keeps what it said. */
+    const heard = (paused, position) => `__fakePlayerObject.emit('player_state_changed', { paused: ${paused}, position: ${position}, track_window: { current_track: { uri: 'spotify:track:starman', name: 'Starman' } } })`;
+    await page.js(heard(false, 1000));
+    await page.js(heard(true, 5000));
+    await page.js(`__fakePlayerObject.emit('account_error', { message: 'This functionality is restricted to premium users only' })`);
+    await sleep(600);
+    check(await lamp('here') === 'warn' && await page.js('__dbg.Player.ready') === false, 'when Spotify\u2019s player gives up part-way through, this screen stops counting as a speaker');
+    await line('clear');
+    await line('status');
+    await says('THIS SCREEN: SPOTIFY PREMIUM IS NEEDED FOR THAT.', 'STATUS says so');
+    await line('clear');
+    await line('player');
+    t = await transcript();
+    check(t.includes('PLAYER REPORT') && t.includes(' STATE     FAILED') && t.includes(' REASON    SPOTIFY PREMIUM IS NEEDED FOR THAT.'), 'PLAYER reports the state and the reason', t);
+    check(/PLAYING AT 00:01 STARMAN/.test(t) && /PAUSED AT 00:05 STARMAN/.test(t) && /ACCOUNT REFUSED: THIS FUNCTIONALITY IS RESTRICTED/.test(t), 'and what Spotify\u2019s player said, in its own words and in the order it said them', t);
+    check(/ DEVICE +MAC CHROME/.test(t) && / REFUSED +NOTHING/.test(t) && / HERE +NO/.test(t), 'with the device, and that the page\u2019s policy refused nothing', t);
+    await page.shot(path.join(shots, 'player-2-report.png'));
+    await page.js('__fakePlayer.mode = "ready"');
+    await line('play starman');
+    sent = since('PUT', '/v1/me/player/play').pop();
+    check(sent && sent.query.device_id === 'thisscreen' && await lamp('here') === 'go', 'the next song asked for makes it a speaker again and plays here', JSON.stringify(sent && sent.query));
+
     /* A link made before the switch was on may not stream, and has to be made again. */
     await page.js('(() => { const t = JSON.parse(localStorage.getItem("music6000.tokens")); delete t.scope; localStorage.setItem("music6000.tokens", JSON.stringify(t)); })()');
     listScreen(false);
@@ -411,6 +433,7 @@ const scenarios = {
 
     /* When Spotify's player cannot start, the terminal says why and carries on as a remote control. */
     listScreen(false);
+    mock.st.item = null; mock.st.playing = false; mock.st.queue = [];      // nothing playing, so the top line shows the terminal's own state
     for (const [mode, reason] of [['account_error', 'SPOTIFY PREMIUM IS NEEDED FOR THAT.'], ['initialization_error', 'THIS SCREEN CANNOT PLAY MUSIC ITSELF.'], ['authentication_error', 'TYPE UNLINK, THEN LINK, TO CONNECT IT AGAIN.'], ['never', 'STILL CONNECTING. TRY PLAY IN A MOMENT.']]) {
       await page.js(`localStorage.setItem("fakePlayerMode", "${mode}")`);
       await page.goto(appUrl);
@@ -418,6 +441,7 @@ const scenarios = {
       t = await transcript();
       check(t.includes('SPEAKER ....... NOT READY') && t.includes(reason), 'a player that answers ' + mode + ' is explained: ' + reason, t);
       check(await lamp('here') === 'warn', 'and the screen is not marked as a speaker');
+      if (mode !== 'never') check((await statusBar()).includes('SPEAKER FAULT'), 'the top line shows the fault', await statusBar());
     }
     await line('play starman');
     await says('MORE THAN ONE SPEAKER FOUND.', 'and the terminal still works as a remote control');

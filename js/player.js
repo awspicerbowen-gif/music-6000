@@ -16,15 +16,36 @@ export const KIT_URL = 'https://sdk.scdn.co/spotify-player.js';
 
 /* What Spotify's player may say went wrong, as reasons the terminal can explain. */
 const REASONS = { initialization_error: 'CANNOT', authentication_error: 'LINK', account_error: 'PREMIUM' };
+/* The same, as headings for the record that PLAYER prints. */
+const HEADINGS = { initialization_error: 'CANNOT START', authentication_error: 'LOGIN REFUSED', account_error: 'ACCOUNT REFUSED', playback_error: 'PLAYBACK ERROR' };
 const brief = (e) => String((e && e.message) || e || '').slice(0, 80);
+const playhead = (ms) => { const s = Math.max(0, Math.floor((Number(ms) || 0) / 1000)); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
 
 /* name: what this speaker is called in Spotify's own apps.
    getToken(): resolves to a Spotify access token that is good now.
    loadKit(): resolves to Spotify's player kit, the object that has `Player` on it. */
-export function createPlayer({ name, getToken, loadKit, timeout = 6000 }) {
-  let player = null, attempt = 0, busy = false, began = 0;
+export function createPlayer({ name, getToken, loadKit, timeout = 6000, now = () => Date.now() }) {
+  let player = null, attempt = 0, busy = false, began = 0, lastPlayback = '';
   const waiting = [];
   const st = { state: 'off', deviceId: '', error: '', detail: '', blocked: false };
+  /* A short record of what Spotify's player has said, newest last, for the PLAYER command. Music
+     that stops by itself is otherwise a mystery: this is where the reason ends up. */
+  const record = [];
+  function note(text) {
+    if (record.length && record[record.length - 1].text === text) { record[record.length - 1].at = now(); return; }
+    record.push({ at: now(), text });
+    if (record.length > 12) record.shift();
+  }
+  /* What is playing here has changed. Only the changes that matter are kept: starting, stopping,
+     another song, or the music leaving this screen. */
+  function heard(state) {
+    const track = state && state.track_window && state.track_window.current_track;
+    const key = !state ? 'gone' : (state.paused ? 'held ' : 'going ') + ((track && track.uri) || '');
+    if (key === lastPlayback) return;
+    lastPlayback = key;
+    if (!state) { note('NOT PLAYING ON THIS SCREEN'); return; }
+    note((state.paused ? 'PAUSED AT ' : 'PLAYING AT ') + playhead(state.position) + (track && track.name ? ' ' + String(track.name).slice(0, 40) : ''));
+  }
 
   function set(changes) {
     Object.assign(st, changes);
@@ -38,14 +59,15 @@ export function createPlayer({ name, getToken, loadKit, timeout = 6000 }) {
       getOAuthToken: (hand) => { Promise.resolve().then(getToken).then((t) => hand(t || ''), () => hand('')); },
       volume: 1,
     });
-    made.addListener('ready', (e) => set({ state: 'ready', deviceId: String((e && e.device_id) || ''), error: '', detail: '' }));
-    made.addListener('not_ready', () => set({ state: 'starting', deviceId: '' }));
+    made.addListener('ready', (e) => { note('READY'); set({ state: 'ready', deviceId: String((e && e.device_id) || ''), error: '', detail: '' }); });
+    made.addListener('not_ready', () => { note('CONNECTION LOST'); set({ state: 'starting', deviceId: '' }); });
     for (const [event, reason] of Object.entries(REASONS)) {
-      made.addListener(event, (e) => set({ state: 'failed', deviceId: '', error: reason, detail: brief(e) }));
+      made.addListener(event, (e) => { note(HEADINGS[event] + ': ' + brief(e)); set({ state: 'failed', deviceId: '', error: reason, detail: brief(e) }); });
     }
-    made.addListener('playback_error', (e) => set({ detail: brief(e) }));
+    made.addListener('playback_error', (e) => { note(HEADINGS.playback_error + ': ' + brief(e)); set({ detail: brief(e) }); });
     /* The browser would not let sound begin by itself. The next key press can put that right. */
-    made.addListener('autoplay_failed', () => set({ blocked: true }));
+    made.addListener('autoplay_failed', () => { note('SOUND HELD BACK BY THE BROWSER'); set({ blocked: true }); });
+    made.addListener('player_state_changed', heard);
     return made;
   }
 
@@ -121,6 +143,8 @@ export function createPlayer({ name, getToken, loadKit, timeout = 6000 }) {
     get error() { return st.error; },
     get detail() { return st.detail; },
     get blocked() { return st.blocked; },
+    /* What Spotify's player has said lately: [{ at, text }], newest last. */
+    report: () => record.map((r) => ({ ...r })),
   };
 }
 
